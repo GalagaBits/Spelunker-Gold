@@ -1,0 +1,15 @@
+# Local PostgreSQL for Spelunker Gold: `docker compose up -d`
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: spelunker
+      POSTGRES_PASSWORD: spelunker
+      POSTGRES_DB: spelunker_gold
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:
