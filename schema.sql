@@ -31,6 +31,18 @@ CREATE TABLE IF NOT EXISTS gaussian_fit (
 );
 
 CREATE INDEX IF NOT EXISTS gaussian_fit_time_idx ON gaussian_fit (time_mjd);
+
+-- 1-sigma uncertainty of each fit parameter, from the fit's covariance matrix.
+-- Added with ALTER so a database made before these columns existed gets them too.
+ALTER TABLE gaussian_fit
+    ADD COLUMN IF NOT EXISTS amplitude_err   double precision,
+    ADD COLUMN IF NOT EXISTS x_centroid_err  double precision,
+    ADD COLUMN IF NOT EXISTS y_centroid_err  double precision,
+    ADD COLUMN IF NOT EXISTS x_stddev_err    double precision,
+    ADD COLUMN IF NOT EXISTS y_stddev_err    double precision,
+    ADD COLUMN IF NOT EXISTS theta_err       double precision,
+    ADD COLUMN IF NOT EXISTS background_err  double precision;
+
 -- One row per frame: optimized aperture photometry from Spelunker's
 -- optimize_photometry(). Joins to gaussian_fit on (file_id, frame_index).
 CREATE TABLE IF NOT EXISTS photometry (

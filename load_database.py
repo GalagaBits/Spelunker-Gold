@@ -1,5 +1,6 @@
 """Download a JWST program's guide star data with Spelunker, fit a 2D Gaussian
-to every frame, measure optimized photometry, and store it all in PostgreSQL.
+to every frame (with 1-sigma uncertainties), measure optimized photometry, and
+store it all in PostgreSQL.
 
 Usage:
     python load_database.py                 # program 1534, all observations
@@ -30,6 +31,8 @@ FIT_COLUMNS = {
     "theta": "theta",
     "offset": "background",
 }
+# Each parameter's 1-sigma uncertainty: Spelunker's "<name>_err" -> "<column>_err".
+ERROR_COLUMNS = {f"{name}_err": f"{column}_err" for name, column in FIT_COLUMNS.items()}
 
 
 def to_bigint(value):
@@ -56,7 +59,7 @@ def main():
     spk = spelunker.load(pid=args.pid, obs_num=args.obs)
     print(f"Loaded {len(spk.fg_array)} frames from {len(spk.fg_table)} files.")
 
-    fits = spk.gauss2d_fit(ncpus=os.cpu_count())
+    fits = spk.gauss2d_fit(ncpus=os.cpu_count(), return_errors=True)
     spk.optimize_photometry()  # replaces spk.fg_flux with the optimized flux
     frame_times = np.asarray(spk.fg_time, dtype=float)
     frame_fluxes = np.asarray(spk.fg_flux, dtype=float)
@@ -110,12 +113,12 @@ def main():
 
         # 5. One fit row and one photometry row per frame, streamed with COPY
         #    because there can be millions.
-        fit_columns = ", ".join(FIT_COLUMNS.values())
+        fit_columns = ", ".join([*FIT_COLUMNS.values(), *ERROR_COLUMNS.values()])
         with conn.cursor().copy(
             f"COPY gaussian_fit (file_id, frame_index, time_mjd, {fit_columns}) FROM STDIN"
         ) as copy:
             for (file_id, frame_index), time_mjd, fit in zip(frame_rows, frame_times, fits):
-                fit_values = [to_float(fit[name]) for name in FIT_COLUMNS]
+                fit_values = [to_float(fit[name]) for name in [*FIT_COLUMNS, *ERROR_COLUMNS]]
                 copy.write_row((file_id, frame_index, time_mjd, *fit_values))
 
         with conn.cursor().copy(

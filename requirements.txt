@@ -1,3 +1,4 @@
-spelunker==1.2.1
+spelunker==1.2.1  # needs gauss2d_fit(return_errors=True): pip install -e ../JWST-FGS-Spelunker
 psycopg[binary]>=3.1
 dash>=2.17
+jwstuser @ git+https://github.com/spacetelescope/jwstuser
