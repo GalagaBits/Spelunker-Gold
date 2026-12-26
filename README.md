@@ -1,6 +1,77 @@
 # Spelunker Gold
 Exploring and detecting anomalies on the JWST using guide star data.
 
+This branch has two things:
+
+- **The desktop app** (`spelunker_gold/`), described first. It extends
+  [Spelunker](https://github.com/GalagaBits/JWST-FGS-Spelunker) and needs no database.
+- **The research version** (everything else), described under [Research version](#research-version).
+
+# Desktop app
+
+## Install
+
+```bash
+conda activate spelunker-gold
+pip install -e .
+```
+
+## Start
+
+```bash
+spelunker-gold 1534                    # open a program
+spelunker-gold 1534 --obs 2            # only one observation
+spelunker-gold 1534 --obs 2 --visit 1  # start with this visit
+```
+
+The first time, it downloads the visit from MAST and fits every frame. The next time, it reads
+them from your computer. Everything is kept in `spelunker_outputs/`, inside the folder where you
+start the app, or in the folder that you give with `--folder`.
+
+## Use
+
+| To do this | Do this |
+|---|---|
+| Zoom in time | Scroll over the plots |
+| Move in time | Drag the plots |
+| See the whole visit | Double-click, or press Home |
+| Choose a frame | Click a plot. The picture of the star changes with it. |
+| Play or pause | Space |
+| One frame back or on | Left and right arrow keys |
+| Change the height of a plot | Scroll over the numbers at its left |
+| Find anomalies | **Run model on this program**, then click a type to go to the next one |
+
+All times are Modified Julian Dates (MJD, in UTC). Above the plots are rows with events: where files
+start, jitter alarms, anomalies, and the telemetry events that you tick.
+
+The menus **Fit**, **Plot**, **Export** and **Info** hold the original Spelunker's functions.
+
+## Files
+
+| In `spelunker_outputs/` | What it is |
+|---|---|
+| `mastDownload/` | The guide star files from MAST, where Spelunker puts them too |
+| `gaussfits/` | One CSV per visit with the fit of every frame. The columns are explained in `fitting.py`. |
+| `anomalies/` | One CSV per program with what the model found |
+| `telemetry/` | One CSV for every telemetry series that you ticked |
+
+## Good to know
+
+- **The model can be wrong.** It often calls the start of a file "movement" and the end "lost star",
+  which can simply be guiding that starts or stops.
+- **X and Y width can swap** from one frame to the next, because the fit can swap its two sides.
+  The larger and smaller width don't have that problem, and theta is the angle of the larger one.
+- **The plots show the middle 99% of the values**, so the most extreme ones can be outside the picture.
+- **Private programs** need a MAST token: use `--token`, the File menu, or set `MAST_API_TOKEN`.
+
+## Code
+
+Start reading in `spelunker_gold/__init__.py`, which says what every file does.
+
+# Research version
+
+The database, the web app, the anomaly catalog and the training of the model.
+
 ## Setup
 
 Requires Python 3.11 and Docker (for PostgreSQL).

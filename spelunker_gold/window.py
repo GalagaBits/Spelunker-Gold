@@ -1,0 +1,825 @@
+"""The window: the menus, the right column, and what happens when you click something.
+
+What happens when you open a program:
+
+    open_program()  asks MAST for the list of files (downloads.py)
+    open_visit()    downloads, fits and measures one visit (visit.py)
+    draw()          shows what is ticked (plots.py)
+    set_frame()     moves the line and changes the picture (star.py)
+"""
+import os
+import sys
+import threading
+from time import monotonic
+
+import numpy as np
+import pandas as pd
+import pyqtgraph as pg
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
+    QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar,
+    QPushButton, QScrollArea, QSlider, QSpinBox, QTableWidget, QTableWidgetItem, QTreeWidget,
+    QTreeWidgetItem, QVBoxLayout, QWidget,
+)
+
+from spelunker_gold import background, downloads, fitting, telemetry
+from spelunker_gold.plots import TimePlots
+from spelunker_gold.star import StarView
+from spelunker_gold.visit import FRAME, SECOND, load_visit
+
+# What can be plotted: name in the code -> name on the screen, and color
+SERIES = {
+    "amplitude": ("Amplitude", "#257de0"),
+    "x_centroid": ("X centroid", "#f47230"),
+    "y_centroid": ("Y centroid", "#00a888"),
+    "x_width": ("X width", "#b0762a"),
+    "y_width": ("Y width", "#c2408f"),
+    "larger_width": ("Larger width", "#d28e05"),
+    "smaller_width": ("Smaller width", "#e24d8b"),
+    "theta": ("Theta", "#0a9c20"),
+    "background": ("Background", "#7a63e8"),
+    "jitter": ("Jitter", "#8a8f98"),
+    "flux": ("Flux", "#3a9fbf"),
+}
+NOT_TICKED_AT_START = {"flux"}
+TELEMETRY_COLOR = "#5f8f3e"
+SPELUNKER_COLOR = "#a0522d"
+ALARM_COLOR = "#ff8c00"
+KIND_COLORS = {"shaking": "#e03131", "blur": "#1c7ed6", "movement": "#2f9e44", "shape change": "#9c36b5",
+               "pixel flash": "#e6b800", "lost star": "#868e96"}
+
+SPEEDS = {"¼×": 0.25, "1×": 1, "4×": 4, "16×": 16, "60×": 60}  # 1× is real time
+
+
+class Window(QMainWindow):
+    def __init__(self, token=None):
+        super().__init__()
+        self.token = token
+        self.program = None        # the program ID
+        self.only_observation = None  # if only one observation was opened
+        self.files = None          # the table with all files of the program
+        self.visit = None          # the visit on the screen
+        self.frame = 0             # the current frame
+        self.telemetry = {}        # code -> table, for this visit
+        self.extra = {}            # series that Spelunker's functions made, for this visit
+        self.anomalies = None      # the model's results for the whole program
+        self.spelunker = None      # the original Spelunker, once something needs it
+        self.windows = []          # extra windows, with figures and tables
+        self.stop = threading.Event()  # set when the user presses Cancel
+        self.busy = False          # is a long job running?
+        self.go_to = None          # an anomaly to jump to once its visit is open
+
+        self.setWindowTitle("Spelunker Gold")
+        self.resize(1400, 950)
+        self.make_plots_and_column()
+        self.make_menus()
+        self.make_status_bar()
+
+        self.play_timer = QTimer(self, interval=16, timeout=self.play_step)
+        QApplication.styleHints().colorSchemeChanged.connect(lambda _: self.draw())
+
+    # ---------- Building the window ----------
+
+    def make_plots_and_column(self):
+        self.plots = TimePlots()
+        self.plots.clicked.connect(self.on_plot_click)
+        scroll = QScrollArea(widgetResizable=True)  # scrolls if the plots don't fit
+        scroll.setWidget(self.plots)
+
+        column = QWidget()
+        column.setFixedWidth(330)
+        layout = QVBoxLayout(column)
+        layout.setSpacing(5)  # pixels between the parts, so that the list gets more room
+
+        # Which data
+        self.program_box = QLineEdit(placeholderText="Program ID, for example 1534")
+        self.program_box.returnPressed.connect(self.on_program_entered)
+        open_button = QPushButton("Open", clicked=self.on_program_entered)
+        layout.addLayout(side_by_side(self.program_box, open_button))
+        self.observation_menu, self.visit_menu = QComboBox(), QComboBox()
+        self.observation_menu.activated.connect(self.on_observation_chosen)
+        self.visit_menu.activated.connect(self.open_visit)
+        layout.addLayout(side_by_side(QLabel("Observation"), self.observation_menu, QLabel("Visit"), self.visit_menu))
+
+        # What to show
+        self.show_list = QTreeWidget(headerHidden=True)
+        self.show_list.setMinimumHeight(120)
+        self.fitted = self.add_group("Fits", expanded=True)
+        for name, (label, _) in SERIES.items():
+            self.add_choice(self.fitted, name, label, ticked=name not in NOT_TICKED_AT_START)
+        self.from_spelunker = self.add_group("From Spelunker's functions (Fit menu)")
+        self.from_spelunker.setHidden(True)
+        self.from_telescope = self.add_group("Telemetry")
+        for code in [*telemetry.LINES, *telemetry.EVENTS]:
+            self.add_choice(self.from_telescope, code, telemetry.name_of(code))
+        self.show_list.itemChanged.connect(self.on_ticked)
+        layout.addWidget(self.show_list, stretch=1)
+
+        # The guide star
+        self.star = StarView()
+        layout.addWidget(self.star)
+        self.frame_text = QLabel()
+        layout.addWidget(self.frame_text)
+        self.play_button = QPushButton("▶ Play", clicked=self.play_or_pause)
+        self.speed_menu = QComboBox()
+        self.speed_menu.addItems(SPEEDS)
+        self.speed_menu.setCurrentText("1×")
+        layout.addLayout(side_by_side(QPushButton("◀", clicked=lambda: self.step(-1)), self.play_button,
+                                      QPushButton("▶|", clicked=lambda: self.step(1)), self.speed_menu))
+
+        # Jitter alarms
+        self.show_alarms = QCheckBox("Jitter alarms", checked=True)
+        self.show_alarms.toggled.connect(self.draw)
+        self.threshold = QSlider(Qt.Orientation.Horizontal, minimum=2, maximum=40, value=10)  # half sigmas
+        # While the slider moves, draw only once in a while, so that it doesn't lag behind.
+        self.slider_timer = QTimer(self, singleShot=True, interval=30, timeout=self.draw)
+        self.threshold.valueChanged.connect(lambda _: self.slider_timer.start())
+        self.alarm_text = QLabel()
+        layout.addLayout(side_by_side(self.show_alarms, self.threshold))
+        layout.addWidget(self.alarm_text)
+
+        # The model
+        self.model_button = QPushButton("Run model on this program", clicked=self.run_model)
+        layout.addWidget(self.model_button)
+        self.anomaly_text = QLabel(wordWrap=True)
+        layout.addWidget(self.anomaly_text)
+        self.show_anomalies = QCheckBox("Mark them on the plots", checked=True)
+        self.show_anomalies.toggled.connect(self.draw)
+        layout.addWidget(self.show_anomalies)
+        self.kind_list = QListWidget()
+        self.kind_list.setFixedHeight(128)
+        self.kind_list.setToolTip("Click a type to go to the next one")
+        self.kind_list.itemClicked.connect(self.next_anomaly)
+        layout.addWidget(self.kind_list)
+
+        both = QWidget()
+        row = QHBoxLayout(both)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(scroll, stretch=1)  # the plots get all the space that is left
+        row.addWidget(column)
+        self.setCentralWidget(both)
+
+    def add_group(self, title, expanded=False):
+        group = QTreeWidgetItem(self.show_list, [title])
+        group.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        group.setExpanded(expanded)
+        return group
+
+    def add_choice(self, group, name, label, ticked=False):
+        """Add a line with a checkbox. It remembers its name in the code."""
+        self.show_list.blockSignals(True)  # this isn't the user ticking something
+        choice = QTreeWidgetItem(group, [label])
+        choice.setData(0, Qt.ItemDataRole.UserRole, name)
+        choice.setCheckState(0, Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked)
+        self.show_list.blockSignals(False)
+
+    def ticked(self, group):
+        """The names that are ticked in a group."""
+        choices = [group.child(i) for i in range(group.childCount())]
+        return [c.data(0, Qt.ItemDataRole.UserRole) for c in choices if c.checkState(0) == Qt.CheckState.Checked]
+
+    def make_menus(self):
+        """All menus. Every line is: the text, what it does, and a keyboard shortcut if it has one."""
+        menus = {
+            "File": [
+                ("Open program…", self.ask_program, QKeySequence.StandardKey.Open),
+                ("Open downloaded program…", self.ask_downloaded, None),
+                ("MAST token for private programs…", self.ask_token, None),
+                None,
+                ("Save time and flux as text", self.save_text, None),
+                ("Show the output folder", self.show_outputs, None),
+            ],
+            "View": [
+                ("Whole visit", self.plots.show_all, "Home"),
+                ("Play or pause", self.play_or_pause, "Space"),
+                ("Next frame", lambda: self.step(1), "Right"),
+                ("Previous frame", lambda: self.step(-1), "Left"),
+            ],
+            "Fit": [
+                ("Quick fit", self.quick_fit, None),
+                ("Optimized photometry…", self.optimize, None),
+                ("Normalized flux", self.normalize, None),
+            ],
+            "Plot": [
+                ("Binned flux…", self.plot_binned, None),
+                ("Periodogram", self.plot_periodogram, None),
+                ("Sky map of the guide stars", self.plot_sky, None),
+                ("Guide star changes", lambda: self.plot_changes("GUIDESTAR"), None),
+                ("File changes", lambda: self.plot_changes("FILENAME"), None),
+            ],
+            "Export": [
+                ("Animation of the star…", lambda: self.export_animation(False), None),
+                ("Animation of the star and flux…", lambda: self.export_animation(True), None),
+            ],
+            "Info": [
+                ("Guide stars", self.show_guide_stars, None),
+                ("Files", self.show_files, None),
+            ],
+        }
+        self.actions_by_name = {}
+        for title, entries in menus.items():
+            menu = self.menuBar().addMenu(title)
+            for entry in entries:
+                if entry is None:
+                    menu.addSeparator()
+                    continue
+                text, function, shortcut = entry
+                action = QAction(text, self)
+                # "checked" is something Qt always sends along. We don't need it.
+                action.triggered.connect(lambda checked=False, function=function: function())
+                if shortcut:
+                    action.setShortcut(QKeySequence(shortcut))
+                menu.addAction(action)
+                self.actions_by_name[text] = action
+
+    def make_status_bar(self):
+        self.progress_bar = QProgressBar(maximumWidth=200)
+        self.cancel_button = QPushButton("Cancel", clicked=self.stop.set)
+        self.statusBar().addPermanentWidget(self.progress_bar)
+        self.statusBar().addPermanentWidget(self.cancel_button)
+        self.progress_bar.hide()
+        self.cancel_button.hide()
+
+    # ---------- Slow work ----------
+
+    def start_job(self, message, work, done):
+        """Do something slow in the background. Only one such job can run at a time."""
+        if self.busy:
+            self.statusBar().showMessage("Please wait until the current job is finished, or cancel it.", 5000)
+            return
+        self.busy = True
+        self.stop.clear()
+        self.show_progress(message, 0)
+        self.cancel_button.show()
+
+        def finish(result):
+            self.end_job()
+            done(result)
+
+        background.run(work, finish, self.on_job_failed)
+
+    def end_job(self):
+        self.busy = False
+        self.progress_bar.hide()
+        self.cancel_button.hide()
+        self.statusBar().clearMessage()
+
+    def on_job_failed(self, error):
+        self.end_job()
+        self.go_to = None
+        if self.visit:  # the menus go back to the visit that is still on the screen
+            self.select_visit(self.visit.observation, self.visit.number)
+        if isinstance(error, downloads.Stopped):
+            self.statusBar().showMessage("Cancelled", 5000)
+        else:
+            QMessageBox.warning(self, "Spelunker Gold", str(error) or type(error).__name__)
+
+    def show_progress(self, message, percent):
+        """Show how far a job is. 0 percent shows a bar that keeps moving."""
+        self.statusBar().showMessage(message)
+        self.progress_bar.setRange(0, 100 if percent else 0)
+        self.progress_bar.setValue(int(percent))
+        self.progress_bar.show()
+
+    def report(self, message, percent):
+        """The same, for a job in the background."""
+        background.in_window(self.show_progress, message, percent)
+
+    # ---------- Opening data ----------
+
+    def on_program_entered(self):
+        text = self.program_box.text().strip()
+        if text.isdigit():
+            self.open_program(int(text))
+        else:
+            self.statusBar().showMessage("A program ID is a number, for example 1534.", 5000)
+
+    def open_program(self, program, observation=None, visit=None):
+        """Find out which observations and visits a program has, and open the first one."""
+        token = self.token
+
+        def done(files):
+            if observation:
+                files = files[files["observation"] == observation]
+                if files.empty:
+                    show_message(self, f"Program {program} has no observation {observation}.")
+                    return
+            self.program, self.only_observation, self.files = program, observation, files
+            self.program_box.setText(str(program))
+            fill(self.observation_menu, files["observation"].unique())
+            self.fill_visits()
+            if visit:
+                self.visit_menu.setCurrentText(str(visit))
+            from spelunker_gold import model
+            self.anomalies = model.read_results(program, observation)
+            self.show_anomaly_counts()
+            self.open_visit()
+
+        self.start_job(f"Looking for program {program}", lambda: downloads.list_files(program, token), done)
+
+    def fill_visits(self):
+        chosen = self.files["observation"] == int(self.observation_menu.currentText())
+        fill(self.visit_menu, self.files[chosen]["visit"].unique())
+
+    def on_observation_chosen(self):
+        self.fill_visits()
+        self.open_visit()
+
+    def select_visit(self, observation, number):
+        self.observation_menu.setCurrentText(str(observation))
+        self.fill_visits()
+        self.visit_menu.setCurrentText(str(number))
+
+    def files_of(self, observation, number):
+        return self.files[(self.files["observation"] == observation) & (self.files["visit"] == number)]
+
+    def open_visit(self, *_):
+        """Download, fit and show the visit that is chosen in the menus."""
+        if self.files is None:
+            return
+        program, token = self.program, self.token
+        observation, number = int(self.observation_menu.currentText()), int(self.visit_menu.currentText())
+        names = self.files_of(observation, number)
+        self.start_job(
+            f"Opening observation {observation}, visit {number}",
+            lambda: load_visit(program, observation, number, names, token, self.report, self.stop),
+            self.show_visit,
+        )
+
+    def show_visit(self, visit):
+        self.pause()
+        self.visit, self.spelunker = visit, None
+        self.telemetry, self.extra = {}, {}
+        self.from_spelunker.takeChildren()
+        self.from_spelunker.setHidden(True)
+        self.setWindowTitle(f"Spelunker Gold: program {visit.program}, observation {visit.observation}, "
+                            f"visit {visit.number}")
+        self.star.set_visit(visit)
+        self.frame = 0
+        self.plots.now = None
+        self.draw(keep_zoom=False)
+        self.set_frame(0)
+        for code in self.ticked(self.from_telescope):
+            self.load_telemetry(code)
+        if self.go_to is not None:
+            self.zoom_to_anomaly(self.go_to)
+            self.go_to = None
+
+    # ---------- Drawing ----------
+
+    def draw(self, *_, keep_zoom=True):
+        """Draw everything that is ticked."""
+        visit = self.visit
+        if visit is None:
+            return
+        series = []
+        for name in self.ticked(self.fitted):
+            label, color = SERIES[name]
+            series.append((label, color, visit.time, visit.series[name], visit.file_number))
+        for name in self.ticked(self.from_spelunker):
+            series.append((name, SPELUNKER_COLOR, visit.time, self.extra[name], visit.file_number))
+
+        # The rows at the top: when files start, alarms, anomalies and telemetry events
+        starts = visit.time[visit.first_frames]
+        rows = [("File starts", "#999999", list(zip(starts, starts)))]
+        bands = []
+
+        stars = [star for *_, star in visit.files]
+        changes = [starts[i] for i in range(1, len(stars)) if stars[i] != stars[i - 1]]
+        if changes:
+            rows.append(("New guide star", "#40a02b", list(zip(changes, changes))))
+
+        self.threshold.setEnabled(self.show_alarms.isChecked())
+        if self.show_alarms.isChecked():
+            sigmas = self.threshold.value() / 2
+            when = visit.time[visit.alarms(sigmas)]
+            spans = list(zip(when, when))
+            rows.append(("Jitter alarms", ALARM_COLOR, spans))
+            bands.append((ALARM_COLOR, 0.35, spans))
+            self.alarm_text.setText(f"{len(spans):,} alarms above {sigmas:g}σ in this visit")
+        else:
+            self.alarm_text.setText("")
+
+        here = self.anomalies_here()
+        for kind, color in KIND_COLORS.items():
+            events = here[here["type"] == kind]
+            if len(events):
+                spans = list(zip(events["start_mjd"], events["end_mjd"]))
+                rows.append((kind.capitalize(), color, spans))
+                if self.show_anomalies.isChecked():
+                    bands.append((color, 0.25, spans))
+
+        for code in self.ticked(self.from_telescope):
+            if code not in self.telemetry:
+                continue  # still downloading
+            table = self.telemetry[code]
+            if code in telemetry.EVENTS:
+                rows.append((telemetry.name_of(code), TELEMETRY_COLOR, telemetry.to_spans(code, table)))
+            elif len(table):
+                when = table["time"].to_numpy(float)
+                series.append((telemetry.name_of(code), TELEMETRY_COLOR, when, table["value"].to_numpy(float),
+                               telemetry.segments(when)))
+
+        dark = QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+        self.star.setBackground("#000000" if dark else "#ffffff")
+        self.plots.show_series(series, rows, bands, (visit.time[0], visit.time[-1]), dark, keep_zoom)
+
+    def on_ticked(self, choice, _):
+        code = choice.data(0, Qt.ItemDataRole.UserRole)
+        is_new = choice.parent() is self.from_telescope and code not in self.telemetry
+        if is_new and choice.checkState(0) == Qt.CheckState.Checked and self.visit:
+            self.load_telemetry(code)
+        else:
+            self.draw()
+
+    def load_telemetry(self, code):
+        visit, token = self.visit, self.token
+        self.statusBar().showMessage(f"Downloading telemetry: {telemetry.name_of(code)}")
+
+        def done(table):
+            if self.visit is visit:  # the user may have opened another visit meanwhile
+                self.telemetry[code] = table
+                self.statusBar().clearMessage()
+                self.draw()
+
+        def failed(error):
+            self.statusBar().showMessage(f"No telemetry for {telemetry.name_of(code)}: {error}", 10000)
+
+        background.run(lambda: telemetry.fetch(code, visit, token), done, failed, background.short_jobs)
+
+    # ---------- The current frame and the animation ----------
+
+    def set_frame(self, frame, follow=False):
+        visit = self.visit
+        self.frame = int(np.clip(frame, 0, len(visit.time) - 1))
+        self.star.show_frame(self.frame)
+        self.plots.move_marker(visit.time[self.frame], follow)
+        name, _, _, star = visit.files[visit.file_number[self.frame]]
+        self.frame_text.setText(f"Frame {self.frame + 1:,} of {len(visit.time):,}\n"
+                                f"MJD {visit.time[self.frame]:.7f}\n"
+                                f"Star {star} · {fitting.label_of(name)}")
+
+    def on_plot_click(self, when):
+        if self.visit:
+            self.set_frame(self.visit.frame_at(when))
+            self.restart_clock()
+
+    def step(self, frames):
+        if self.visit:
+            self.pause()
+            self.set_frame(self.frame + frames, follow=True)
+
+    def play_or_pause(self):
+        if self.play_timer.isActive():
+            self.pause()
+        elif self.visit:
+            if self.frame == len(self.visit.time) - 1:
+                self.set_frame(0, follow=True)  # at the end, start again
+            self.play_button.setText("❚❚ Pause")
+            self.restart_clock()
+            self.play_timer.start()
+
+    def pause(self):
+        self.play_timer.stop()
+        self.play_button.setText("▶ Play")
+
+    def restart_clock(self):
+        self.last_step, self.exact_frame = monotonic(), float(self.frame)
+
+    def play_step(self):
+        """Show the frame that belongs to this moment. If the computer is slow, frames are skipped,
+        so that the speed stays right."""
+        now = monotonic()
+        speed = SPEEDS[self.speed_menu.currentText()]
+        self.exact_frame += (now - self.last_step) * SECOND / FRAME * speed
+        self.last_step = now
+        if int(self.exact_frame) != self.frame:
+            self.set_frame(int(self.exact_frame), follow=True)
+        if self.frame == len(self.visit.time) - 1:
+            self.pause()
+
+    # ---------- The model ----------
+
+    def run_model(self):
+        """Run the model on every visit of the program, and download what is missing."""
+        if self.files is None or self.busy:
+            return
+        missing = downloads.missing(self.files)
+        if len(missing):
+            size = missing["size"].sum() / 1e6
+            question = (f"The model looks at the whole program. {len(missing)} files still have to be "
+                        f"downloaded: {size:,.0f} MB. Continue?")
+            if QMessageBox.question(self, "Run model", question) != QMessageBox.StandardButton.Yes:
+                return
+        program, files, token, only = self.program, self.files, self.token, self.only_observation
+
+        def work():
+            from spelunker_gold import model
+            network = model.load_model()
+            visits, found = list(files.groupby(["observation", "visit"])), []
+            for count, ((observation, number), names) in enumerate(visits):
+                if self.stop.is_set():
+                    raise downloads.Stopped
+                where = f"Visit {count + 1} of {len(visits)}: "
+                progress = lambda message, percent: self.report(where + message, percent)
+                downloads.download(names, token, progress, self.stop)
+                in_order = fitting.in_order(names["name"])
+                if in_order:
+                    fits = fitting.fit_visit(program, observation, number, in_order, progress, self.stop)
+                    self.report(where + "Running the model", 100 * (count + 0.5) / len(visits))
+                    found.append(model.find_anomalies(network, program, observation, number, fits))
+            table = pd.concat(found, ignore_index=True)
+            fitting.save_csv(table, model.csv_path(program, only))
+            return table
+
+        def done(table):
+            if self.program == program:
+                self.anomalies = table
+                self.show_anomaly_counts()
+                self.draw()
+
+        self.start_job("Starting the model", work, done)
+
+    def anomalies_here(self):
+        """The anomalies of the visit on the screen."""
+        if self.anomalies is None:
+            return pd.DataFrame({"type": []})
+        return self.anomalies[(self.anomalies["observation"] == self.visit.observation)
+                              & (self.anomalies["visit"] == self.visit.number)]
+
+    def show_anomaly_counts(self):
+        self.kind_list.clear()
+        if self.anomalies is None:
+            self.anomaly_text.setText("The model hasn't run on this program yet.")
+            self.model_button.setText("Run model on this program")
+            return
+        self.model_button.setText("Run model again")
+        what = f"observation {self.only_observation}" if self.only_observation else "the whole program"
+        self.anomaly_text.setText(f"{len(self.anomalies):,} anomalies in {what}. Click a type to go to the next one.")
+        for kind, count in self.anomalies["type"].value_counts().items():
+            line = QListWidgetItem(color_square(KIND_COLORS[kind]), f"{kind.capitalize()}: {count:,}")
+            line.setData(Qt.ItemDataRole.UserRole, kind)
+            self.kind_list.addItem(line)
+
+    def next_anomaly(self, line):
+        """Go to the next anomaly of this kind after the current frame, also in the next visits."""
+        if self.busy or self.visit is None:
+            return
+        kind = line.data(Qt.ItemDataRole.UserRole)
+        events = self.anomalies[self.anomalies["type"] == kind].sort_values(["observation", "visit", "start_mjd"])
+        events = events.reset_index(drop=True)
+
+        # Which ones come after where we are now? If there are none, start again at the first.
+        here = (self.visit.observation, self.visit.number, self.visit.time[self.frame] + 0.01 * SECOND)
+        places = list(zip(events["observation"], events["visit"], events["start_mjd"]))
+        later = [i for i, place in enumerate(places) if place > here]
+        number = later[0] if later else 0
+        event = events.iloc[number]
+        line.setText(f"{kind.capitalize()}: {number + 1:,} of {len(events):,}")
+
+        if (event["observation"], event["visit"]) == here[:2]:
+            self.zoom_to_anomaly(event)
+        else:
+            self.go_to = event
+            self.select_visit(event["observation"], event["visit"])
+            self.open_visit()
+
+    def zoom_to_anomaly(self, event):
+        start, end = event["start_mjd"], event["end_mjd"]
+        around = max(15 * SECOND, end - start)  # show at least 15 seconds before and after
+        self.pause()
+        self.plots.set_zoom(start - around, end + around)
+        self.set_frame(self.visit.frame_at(start))
+
+    # ---------- Spelunker's own functions ----------
+
+    def with_spelunker(self, message, work, done):
+        """Run work(tools, spelunker) in the background, and give the result to done().
+
+        The first time, Spelunker reads the visit, which takes a while.
+        """
+        if self.visit is None:
+            self.statusBar().showMessage("Open a program first.", 5000)
+            return
+        visit, token, spk = self.visit, self.token, self.spelunker
+
+        def job():
+            from spelunker_gold import spelunker_tools as tools
+            opened = spk
+            if opened is None:
+                self.report("Spelunker is reading the files", 0)
+                opened = tools.open_visit(visit, token)
+            self.report(message, 0)
+            return opened, work(tools, opened)
+
+        def finish(result):
+            if self.visit is visit:
+                self.spelunker = result[0]
+                done(result[1])
+
+        self.start_job(message, job, finish)
+
+    def add_series(self, new):
+        """Add series that Spelunker made to the list, and show them."""
+        old = [self.from_spelunker.child(i).data(0, Qt.ItemDataRole.UserRole)
+               for i in range(self.from_spelunker.childCount())]
+        for name, values in new.items():
+            self.extra[name] = values
+            if name not in old:
+                self.add_choice(self.from_spelunker, name, name, ticked=True)
+        self.from_spelunker.setHidden(False)
+        self.from_spelunker.setExpanded(True)
+        self.draw()
+
+    def quick_fit(self):
+        visit = self.visit
+        self.with_spelunker("Quick fit", lambda tools, spk: tools.quick_fit(visit, spk), self.add_series)
+
+    def optimize(self):
+        visit = self.visit
+        answers = ask_numbers(self, "Optimized photometry", {
+            "Pixels to use (0: find the best number)": (0, 0, 64),
+            "Try from this many pixels": (1, 1, 64),
+            "Up to this many": (30, 1, 64),
+            "Frames per bin": (100, 2, 100000),
+        })
+        if answers:
+            self.with_spelunker("Optimizing the photometry",
+                                lambda tools, spk: tools.optimized_flux(visit, spk, *answers), self.add_series)
+
+    def normalize(self):
+        visit = self.visit
+        self.with_spelunker("Normalizing", lambda tools, spk: tools.normalized_flux(visit, spk), self.add_series)
+
+    def plot_binned(self):
+        answers = ask_numbers(self, "Binned flux", {"Frames per bin": (96, 2, 100000)})
+        if answers:
+            self.with_spelunker("Binning", lambda tools, spk: tools.binned_flux(spk, *answers),
+                                lambda figure: self.show_figure("Binned flux", figure))
+
+    def plot_periodogram(self):
+        visit = self.visit
+        self.with_spelunker("Calculating the periodogram", lambda tools, spk: tools.periodogram(visit, spk),
+                            lambda figure: self.show_figure("Periodogram", figure))
+
+    def plot_sky(self):
+        self.with_spelunker("Downloading the sky map", lambda tools, spk: tools.sky_map(spk),
+                            lambda figure: self.show_figure("Sky map", figure))
+
+    def plot_changes(self, what):
+        self.with_spelunker("Drawing", lambda tools, spk: tools.changes(spk, what),
+                            lambda figure: self.show_figure("Changes", figure))
+
+    def show_guide_stars(self):
+        self.with_spelunker("Reading", lambda tools, spk: tools.guide_stars(spk),
+                            lambda table: self.show_table("Guide stars", table))
+
+    def show_files(self):
+        self.with_spelunker("Reading", lambda tools, spk: tools.file_table(spk),
+                            lambda table: self.show_table("Files", table))
+
+    def save_text(self):
+        self.with_spelunker("Saving", lambda tools, spk: tools.save_text(spk),
+                            lambda _: self.statusBar().showMessage(f"Saved in {downloads.OUTPUTS.resolve()}", 10000))
+
+    def export_animation(self, with_flux):
+        """Make a GIF that starts at the current frame."""
+        if self.visit is None:
+            return
+        visit, frame = self.visit, self.frame
+        answers = ask_numbers(self, "Animation", {
+            "Number of frames (100 take about 20 seconds)": (100, 2, 5000),
+            "Milliseconds per frame": (100, 10, 5000),
+        })
+        if not answers:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Save animation", f"{visit.name}.gif", "GIF (*.gif)")
+        if not path:
+            return
+
+        def work(tools, spk):
+            make = tools.star_and_flux_animation if with_flux else tools.star_animation
+            make(visit, spk, frame, *answers, path)
+
+        self.with_spelunker("Making the animation", work,
+                            lambda _: self.statusBar().showMessage(f"Saved {path}", 10000))
+
+    # ---------- Extra windows and questions ----------
+
+    def show_window(self, title, content):
+        """Open an extra window. We must remember it, or Python throws it away."""
+        window = QMainWindow()
+        window.setWindowTitle(f"{title}: {self.visit.name}")
+        window.setCentralWidget(content)
+        window.resize(1000, 700)
+        window.show()
+        self.windows.append(window)
+
+    def show_figure(self, title, figure):
+        """Show a Matplotlib figure, with its own buttons to zoom and save."""
+        from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
+        figure.set_dpi(100)
+        canvas = FigureCanvasQTAgg(figure)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.addWidget(NavigationToolbar2QT(canvas, content))
+        layout.addWidget(canvas)
+        self.show_window(title, content)
+
+    def show_table(self, title, table):
+        content = QTableWidget(len(table), len(table.columns))
+        content.setHorizontalHeaderLabels([str(name) for name in table.columns])
+        for row in range(len(table)):
+            for column in range(len(table.columns)):
+                content.setItem(row, column, QTableWidgetItem(str(table.iat[row, column])))
+        content.resizeColumnsToContents()
+        self.show_window(title, content)
+
+    def ask_program(self):
+        text, ok = QInputDialog.getText(self, "Open program", "Program ID, and an observation if you want only one\n"
+                                        "(for example 1534, or 1534 2):")
+        numbers = text.split()
+        if ok and numbers and len(numbers) <= 2 and all(number.isdigit() for number in numbers):
+            self.open_program(*[int(number) for number in numbers])
+
+    def ask_downloaded(self):
+        """Choose from the programs that are already on this computer."""
+        programs = sorted({int(match[1]) for path in downloads.IMAGES.glob("jw*/*_cal.fits")
+                           if (match := downloads.FILE_NAME.search(path.name))})
+        if not programs:
+            self.statusBar().showMessage("Nothing was downloaded into this folder yet.", 5000)
+            return
+        text, ok = QInputDialog.getItem(self, "Open downloaded program", "Program ID:",
+                                        [str(program) for program in programs], editable=False)
+        if ok:
+            self.open_program(int(text))
+
+    def ask_token(self):
+        text, ok = QInputDialog.getText(self, "MAST token", "Your token is kept only until you close the app:",
+                                        QLineEdit.EchoMode.Password)
+        if ok:
+            self.token = text.strip() or None
+
+    def show_outputs(self):
+        downloads.OUTPUTS.mkdir(exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(downloads.OUTPUTS.resolve())))
+
+
+# ---------- Small helpers ----------
+
+def side_by_side(*widgets):
+    row = QHBoxLayout()
+    for widget in widgets:
+        row.addWidget(widget)
+    return row
+
+
+def fill(menu, choices):
+    menu.clear()
+    menu.addItems([str(choice) for choice in choices])
+
+
+def color_square(color):
+    square = QPixmap(12, 12)
+    square.fill(color)
+    return QIcon(square)
+
+
+def show_message(window, text):
+    QMessageBox.warning(window, "Spelunker Gold", text)
+
+
+def ask_numbers(window, title, questions):
+    """Ask for some numbers. questions: text -> (suggestion, lowest, highest).
+
+    Returns the answers as a list, or None if the user pressed Cancel.
+    """
+    dialog = QDialog(window, windowTitle=title)
+    form, boxes = QFormLayout(dialog), []
+    for text, (suggestion, lowest, highest) in questions.items():
+        box = QSpinBox(minimum=lowest, maximum=highest, value=suggestion)
+        form.addRow(text, box)
+        boxes.append(box)
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    form.addRow(buttons)
+    return [box.value() for box in boxes] if dialog.exec() == QDialog.DialogCode.Accepted else None
+
+
+def open_window(program=None, observation=None, visit=None, token=None):
+    """Start the app. This only returns when the window is closed."""
+    app = QApplication(sys.argv[:1])
+    app.setApplicationName("Spelunker Gold")
+    pg.setConfigOptions(antialias=False)
+    background.start()
+    window = Window(token)
+    window.show()
+    if program:
+        window.open_program(program, observation, visit)
+    app.exec()
+    # Don't wait for work in the background. Files get their real name only when they are
+    # complete, so nothing half-finished stays behind under a real name.
+    os._exit(0)
