@@ -2,6 +2,7 @@
 services:
   db:
     image: postgres:16
+    command: postgres -c max_wal_size=512MB   # keeps the log small on a nearly full disk
     environment:
       POSTGRES_USER: spelunker
       POSTGRES_PASSWORD: spelunker
@@ -10,6 +11,9 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      # The Gaussian fits of all programs (about 8 GB) live on the external drive.
+      # Without the drive, start with FIT_STORAGE=./no_fits; only program 1534 then works.
+      - ${FIT_STORAGE:-/Volumes/GalagaResearch/Developer/spelunker_gold_anomalies/postgres}:/fit_storage
 
 volumes:
   pgdata:

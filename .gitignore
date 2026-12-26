@@ -1,3 +1,5 @@
 spelunker_outputs/
 __pycache__/
 .venv/
+# Generated pictures and tables (93 MB). They stay on disk, not in git.
+anomaly_site/data/

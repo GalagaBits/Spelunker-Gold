@@ -4,6 +4,7 @@ Run:  python app.py   then open http://127.0.0.1:8050
 """
 
 import os
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
@@ -13,8 +14,11 @@ import plotly.graph_objects as go
 from dash import ALL, MATCH, Dash, Input, Output, Patch, State, clientside_callback, ctx, dcc, html, no_update
 from plotly.subplots import make_subplots
 
+from flask import request, send_from_directory
+
 import spelunker
 
+import anomaly
 import db
 import kalman
 
@@ -29,6 +33,7 @@ THEMES = {
 }
 BIN_CHOICES = {"auto": "Auto", "raw": "None (every frame)", "1": "1 s", "10": "10 s", "60": "1 min", "300": "5 min"}
 PANEL_HEIGHT = 170
+MAX_DRAWN_POINTS = 8000  # per line: more than a screen can show, few enough to stay quick
 HIDE_GAPS_LONGER_THAN = pd.Timedelta(hours=1)  # e.g. the months between observations
 
 # Derived series share the color of the parameter they come from (dashed when overlaid).
@@ -66,6 +71,14 @@ DEFAULT_SMOOTHING_SECONDS = 10
 FILTER_DASHES = ["solid", "dash", "dashdot", "longdash"]
 WEAK_CORRELATION = 0.3  # below this, a fused series is reported as adding little
 
+# Jitter anomaly alarms: how many sigma above normal counts, and the slider's range.
+DEFAULT_ALARM_SIGMA = 5
+MIN_ALARM_SIGMA, MAX_ALARM_SIGMA = 1, 20
+ALARM_COLOR = "#ff8c00"  # orange, readable in both themes
+
+# Kinds of anomaly the neural network can name -> their color in SERIES_COLORS.
+ML_KINDS = {"shaking": 0, "blur": 1, "movement": 2, "shape change": 6, "pixel flash": 3, "lost star": 7}
+
 # spelunker.load() creates this folder; making it first avoids a race between parallel fetches.
 os.makedirs("spelunker_outputs", exist_ok=True)
 
@@ -101,15 +114,20 @@ def mjd_to_utc(mjd):
     return pd.to_datetime(mjd - 40587, unit="D")
 
 
-def standardize(values, reference):
-    """(value - median) / robust spread of the reference, so different units share one axis.
+def center_and_spread(reference):
+    """A series' median and robust spread, used to standardize it.
 
     The spread is the interquartile range scaled to match a std dev: outliers barely
     move it, and it still works for data that steps between levels (e.g. momentum).
     A smoothed line is scaled with its raw series as the reference, so the two line up.
     """
     spread = (reference.quantile(0.75) - reference.quantile(0.25)) / 1.349
-    return (values - reference.median()) / (spread or 1)
+    return reference.median(), spread or 1
+
+
+def standardize(values, center, spread):
+    """(value - median) / spread, so different units share one axis."""
+    return (values - center) / spread
 
 
 def typical_range(values):
@@ -195,6 +213,47 @@ def transparent(hex_color, opacity):
     return f"rgba({red}, {green}, {blue}, {opacity})"
 
 
+def thin(points, view):
+    """The points worth drawing: the visible ones, at most MAX_DRAWN_POINTS of them.
+
+    Neighbours are grouped and each group keeps its lowest and highest point, so
+    spikes never disappear. view is the visible (start, end) in MJD, or None for all.
+    """
+    if view:
+        margin = (view[1] - view[0]) / 2  # some extra on each side, for panning
+        points = points[points["time_mjd"].between(view[0] - margin, view[1] + margin)]
+    if len(points) <= MAX_DRAWN_POINTS:
+        return points
+    size = int(np.ceil(len(points) / (MAX_DRAWN_POINTS / 2)))
+    starts = np.arange(0, len(points), size)
+    values = np.full(len(starts) * size, np.nan)
+    values[:len(points)] = points["value"]
+    groups = values.reshape(-1, size)
+    lowest = np.where(np.isnan(groups), np.inf, groups).argmin(axis=1)
+    highest = np.where(np.isnan(groups), -np.inf, groups).argmax(axis=1)
+    return points.iloc[np.unique([starts + lowest, starts + highest])]
+
+
+def line_traces(line, view):
+    """The x, y and hover data to draw for one line: its ±1σ band (if it has one), then the line."""
+    points = thin(line["points"], view)
+    if "error" in points:  # Gaussian-fit series: show their ±1σ fit errors
+        points = with_error_band(points)
+    if line["standardize"]:
+        points = points.assign(**{column: standardize(points[column], *line["standardize"])
+                                  for column in ["value", "lower", "upper"] if column in points})
+    traces = []
+    if "upper" in points:
+        x, y = band_outline(points) if len(points) else ([], [])
+        traces.append({"x": x, "y": y})
+    points = break_lines_between_segments(points) if len(points) else points
+    hover = [points["time_mjd"]]
+    if "upper" in points:
+        hover.append((points["upper"] - points["lower"]) / 2)
+    traces.append({"x": mjd_to_utc(points["time_mjd"]), "y": points["value"], "customdata": np.column_stack(hover)})
+    return traces
+
+
 def break_lines_between_segments(data):
     """Insert an empty row after each segment (file), so lines don't bridge the gaps."""
     empty_row = pd.DataFrame({"time_mjd": [np.nan], "value": [np.nan]})
@@ -232,6 +291,59 @@ def time_ticks(observation_windows, max_ticks=14):
             label = tick.strftime("%H:%M")
             tick_labels.append(label + tick.strftime("<br>%b %-d, %Y") if number == 0 else label)
     return tick_times, tick_labels
+
+
+def draw_alarms(figure, alarms):
+    """Mark each alarm: an orange line down every panel, with a warning sign on top."""
+    times = mjd_to_utc(alarms["time_mjd"])
+    # All lines are added at once: add_vline() is slow for hundreds of alarms.
+    figure.layout.shapes += tuple(
+        go.layout.Shape(type="line", x0=time, x1=time, y0=0, y1=1, xref="x", yref="paper",
+                        opacity=0.7, line={"width": 1, "color": ALARM_COLOR})
+        for time in times
+    )
+    # The signs sit on their own hidden 0-1 axis over the top panel, so they stay
+    # at the top however the data is zoomed.
+    figure.update_layout(yaxis99={"overlaying": "y", "range": [0, 1], "fixedrange": True, "visible": False})
+    details = np.column_stack([np.arange(1, len(alarms) + 1), alarms["sigmas"], alarms["jitter"], alarms["baseline"]])
+    figure.add_trace(go.Scatter(
+        x=times, y=np.full(len(alarms), 0.93), xaxis="x", yaxis="y99",
+        mode="markers+text", text="!", textposition="middle center",
+        textfont={"size": 10, "color": "#000000"},
+        marker={"symbol": "triangle-up", "size": 17, "color": ALARM_COLOR},
+        customdata=details, name="Jitter alarm", showlegend=False,
+        hovertemplate="#%{customdata[0]:.0f}: %{customdata[1]:.1f}σ, jitter %{customdata[2]:.3g} px"
+                      " (normal %{customdata[3]:.3g})",
+    ))
+
+
+def draw_events(figure, event_tracks, row):
+    """The slim Events row: one labeled track per name, with a tick for each event and a bar for
+    its duration. Events are also shaded across every panel (mnemonics only if over 3 s long)."""
+    shapes = []
+    for label, (spans, color, always_shade) in event_tracks.items():
+        times, tracks = [], []
+        for start, end, _state in spans:
+            start_time, end_time = mjd_to_utc(start), mjd_to_utc(end)
+            times += [start_time, end_time, None]
+            tracks += [label, label, None]
+            if always_shade or (end - start) * 86400 > 3:
+                shapes.append(go.layout.Shape(
+                    type="rect", x0=start_time, x1=end_time, y0=0, y1=1, xref="x", yref="paper", layer="below",
+                    fillcolor=color, opacity=0.25, line={"width": 1 if always_shade else 0, "color": color}))
+        figure.add_trace(
+            go.Scatter(
+                x=times + [None], y=tracks + [label],  # the extra point keeps an empty track visible
+                name=label, showlegend=False, mode="lines+markers", hovertemplate=f"{label}<extra></extra>",
+                line={"width": 6, "color": color},
+                marker={"symbol": "line-ns", "size": 12, "color": color, "line": {"width": 2, "color": color}},
+            ),
+            row=row, col=1,
+        )
+    figure.layout.shapes += tuple(shapes)  # all at once: adding them one by one is slow
+    figure.update_yaxes(type="category", categoryorder="array", categoryarray=list(event_tracks)[::-1],
+                        showgrid=False, fixedrange=True,  # so no track can be dragged out of sight
+                        row=row, col=1)
 
 
 def message_figure(text, theme):
@@ -338,9 +450,16 @@ def load_mnemonics(names, observation_windows, token, bin_seconds):
     return lines, spans, sorted(set(errors))
 
 
+@lru_cache(maxsize=2)  # the largest program takes about 300 MB
+def jitter_frames(program_id, obs_nums, visits, _data_version):
+    """Every frame's jitter and its error. Cached, so moving the alarm slider is quick;
+    _data_version makes it load again after the database changes."""
+    return db.time_series(["jitter"], program_id, list(obs_nums), list(visits))
+
+
 # ---------- The plot ----------
 
-def build_figure(data, shown_points, fused_lines, mnemonic_spans, layout_mode, theme):
+def build_figure(data, shown_points, fused_lines, event_tracks, alarms, layout_mode, theme, view=None):
     """One plot with one time axis.
 
     shown_points: series name -> raw points, for the ticked series.
@@ -349,8 +468,12 @@ def build_figure(data, shown_points, fused_lines, mnemonic_spans, layout_mode, t
     "stacked": a panel per series and per filter, all sharing the time axis.
                A filter's panel also shows its first series faded, for reference.
     "overlay": every line on one axis, standardized so different units compare.
-    Mnemonic events (HGA moves, cosmic rays, ...) get a slim "Events" row at the
-    bottom, one track each; events longer than a few seconds are also shaded.
+    event_tracks: label -> (spans, color, always shade), for mnemonic events (HGA moves, ...)
+               and the neural network's anomalies. See draw_events.
+    alarms: jitter anomalies (from anomaly.detect), marked across every panel.
+    view: the zoomed-in (start, end) in MJD, or None. See thin.
+
+    Returns the figure and its lines, in the order they were drawn.
     """
     colors = THEMES[theme]
     color_of = dict(zip(db.SERIES, SERIES_COLORS[theme]))
@@ -366,14 +489,14 @@ def build_figure(data, shown_points, fused_lines, mnemonic_spans, layout_mode, t
     for name, points in shown_points.items():
         dash = "dot" if name in MNEMONICS else (  # dotted = measured onboard
             "dash" if name in DERIVED_FROM and layout_mode == "overlay" else "solid")
-        if "error" in points:  # Gaussian-fit series: show their ±1σ fit errors
-            points = with_error_band(points)
         lines.append({"panel": name, "title": axis_title(name), "label": series_label(name),
                       "points": points, "reference": points["value"],
                       "color": color_for(name), "dash": dash, "opacity": 1})
 
     for fused in fused_lines:
         first = fused["names"][0]
+        # A filter shows its own ±1σ band, not the fit errors.
+        fused = {**fused, **{key: fused[key].drop(columns="error", errors="ignore") for key in ("points", "reference")}}
         panel, title = f"filter {fused['number']}", f"Filter {fused['number']}: {axis_title(first)}"
         if layout_mode == "stacked":
             lines.append({"panel": panel, "title": title, "label": series_label(first),
@@ -385,12 +508,10 @@ def build_figure(data, shown_points, fused_lines, mnemonic_spans, layout_mode, t
                       "color": color_for(first),
                       "dash": FILTER_DASHES[(fused["number"] - 1) % len(FILTER_DASHES)], "opacity": 1})
 
+    for line in lines:
+        line["standardize"] = center_and_spread(line["reference"]) if layout_mode == "overlay" else None
+
     if layout_mode == "overlay":
-        for line in lines:
-            line["points"] = line["points"].assign(**{
-                column: standardize(line["points"][column], line["reference"])
-                for column in ["value", "lower", "upper"] if column in line["points"]
-            })
         rows = [("Standardized (σ from median)", lines)] if lines else []
         row_pixels = [400] * len(rows)
     else:
@@ -399,11 +520,10 @@ def build_figure(data, shown_points, fused_lines, mnemonic_spans, layout_mode, t
                  [line for line in lines if line["panel"] == panel]) for panel in panels]
         row_pixels = [PANEL_HEIGHT] * len(rows)
 
-    event_names = list(mnemonic_spans)
-    if event_names:
-        row_pixels.append(40 + 26 * len(event_names))  # the slim Events row
+    if event_tracks:
+        row_pixels.append(40 + 26 * len(event_tracks))  # the slim Events row
     if not row_pixels:
-        return message_figure("Nothing to draw for this selection.", theme)
+        return message_figure("Nothing to draw for this selection.", theme), []
 
     figure = make_subplots(
         rows=len(row_pixels), cols=1, shared_xaxes=True, vertical_spacing=0.03,
@@ -412,31 +532,21 @@ def build_figure(data, shown_points, fused_lines, mnemonic_spans, layout_mode, t
 
     for row, (row_title, lines_in_row) in enumerate(rows, start=1):
         for line in lines_in_row:
-            has_band = "upper" in line["points"]  # smoothed lines carry their ±1σ band
-            if has_band:
-                band_x, band_y = band_outline(line["points"])
+            *band, main = line_traces(line, view)
+            if band:
                 figure.add_trace(
                     go.Scatter(
-                        x=band_x, y=band_y, fill="toself", mode="lines", line={"width": 0},
+                        **band[0], fill="toself", mode="lines", line={"width": 0},
                         fillcolor=transparent(line["color"], 0.25), hoverinfo="skip",
                         showlegend=False, legendgroup=line["label"],  # hides with its line
                     ),
                     row=row, col=1,
                 )
-            points = break_lines_between_segments(line["points"])
-            if has_band:
-                uncertainty = (points["upper"] - points["lower"]) / 2
-                hover_data = np.column_stack([points["time_mjd"], uncertainty])
-                hover_text = "%{y:.4g} ± %{customdata[1]:.2g}  (MJD %{customdata[0]:.6f})"
-            else:
-                hover_data = np.column_stack([points["time_mjd"]])
-                hover_text = "%{y:.4g}  (MJD %{customdata[0]:.6f})"
+            uncertainty = " ± %{customdata[1]:.2g}" if band else ""
             figure.add_trace(
                 go.Scatter(
-                    x=mjd_to_utc(points["time_mjd"]),
-                    y=points["value"],
-                    customdata=hover_data,
-                    hovertemplate=hover_text,
+                    **main,
+                    hovertemplate="%{y:.4g}" + uncertainty + "  (MJD %{customdata[0]:.6f})",
                     name=line["label"],
                     legendgroup=line["label"],
                     mode="lines",
@@ -445,55 +555,39 @@ def build_figure(data, shown_points, fused_lines, mnemonic_spans, layout_mode, t
                 ),
                 row=row, col=1,
             )
-        all_values = pd.concat([line["points"]["value"] for line in lines_in_row])
-        figure.update_yaxes(title_text=row_title, range=typical_range(all_values), row=row, col=1)
-
-    # Mnemonic events: one labeled track each in the Events row (a tick per event,
-    # a bar for its duration), and long ones also shaded across every panel.
-    if event_names:
-        events_row = len(row_pixels)
-        for name, spans in mnemonic_spans.items():
-            label = MNEMONICS[name][0]
-            times, tracks = [], []
-            for start, end, _state in spans:
-                times += [mjd_to_utc(start), mjd_to_utc(end), None]
-                tracks += [label, label, None]
-                if (end - start) * 86400 > 3:
-                    figure.add_vrect(
-                        x0=mjd_to_utc(start), x1=mjd_to_utc(end),
-                        fillcolor=colors["muted"], opacity=0.2, line_width=0, row="all", col=1,
-                    )
-            times += [None]
-            tracks += [label]  # keeps an empty track visible when there are no events
-            figure.add_trace(
-                go.Scatter(
-                    x=times, y=tracks, name=label, showlegend=False,
-                    mode="lines+markers", hovertemplate=f"{label}<extra></extra>",
-                    line={"width": 6, "color": colors["muted"]},
-                    marker={"symbol": "line-ns", "size": 12, "color": colors["muted"],
-                            "line": {"width": 2, "color": colors["muted"]}},
-                ),
-                row=events_row, col=1,
-            )
-        figure.update_yaxes(type="category", categoryorder="array",
-                            categoryarray=[MNEMONICS[name][0] for name in event_names][::-1],
-                            showgrid=False, row=events_row, col=1)
+        all_values = pd.concat([standardize(line["points"]["value"], *(line["standardize"] or (0, 1)))
+                                for line in lines_in_row])
+        # uirevision: a vertical zoom belongs to this series and data, not to the panel's position.
+        figure.update_yaxes(title_text=row_title, range=typical_range(all_values),
+                            uirevision=f"{row_title} {data['file_id'].iloc[0]}", row=row, col=1)
 
     # Mark where each observation starts on the shared time axis.
     observation_windows = {
         obs: (obs_data["time_mjd"].min(), obs_data["time_mjd"].max())
         for obs, obs_data in data.groupby("obs_num")
     }
-    for obs, (start, _) in observation_windows.items():
-        figure.add_vline(x=mjd_to_utc(start), line_width=1, line_color=colors["grid"], row="all", col=1)
-        figure.add_annotation(
-            x=mjd_to_utc(start), y=1, xref="x", yref="paper",
-            text=f"Obs {obs}", showarrow=False, xanchor="left", yanchor="bottom",
-            font={"size": 11, "color": colors["muted"]},
-        )
+    # All at once: adding them one by one is slow for programs with many observations.
+    figure.layout.shapes += tuple(
+        go.layout.Shape(type="line", x0=mjd_to_utc(start), x1=mjd_to_utc(start), y0=0, y1=1,
+                        xref="x", yref="paper", line={"width": 1, "color": colors["grid"]})
+        for start, _ in observation_windows.values())
+    figure.layout.annotations += tuple(
+        go.layout.Annotation(x=mjd_to_utc(start), y=1, xref="x", yref="paper",
+                             text=f"Obs {obs}", showarrow=False, xanchor="left", yanchor="bottom",
+                             font={"size": 11, "color": colors["muted"]})
+        for obs, (start, _) in observation_windows.items())
+
+    if event_tracks:
+        draw_events(figure, event_tracks, len(row_pixels))
+    if len(alarms):
+        draw_alarms(figure, alarms)
 
     tick_times, tick_labels = time_ticks(observation_windows)
+    # Set the range here: Plotly's own pads for the alarm signs as a share of the whole
+    # time span, hidden gaps included, which can leave half of the plot empty.
+    margin = 1 / 1440  # one minute
     figure.update_xaxes(
+        range=[mjd_to_utc(data["time_mjd"].min() - margin), mjd_to_utc(data["time_mjd"].max() + margin)],
         rangebreaks=hidden_gaps(data["time_mjd"]),
         tickvals=tick_times if len(observation_windows) > 1 else None,
         ticktext=tick_labels if len(observation_windows) > 1 else None,
@@ -513,14 +607,38 @@ def build_figure(data, shown_points, fused_lines, mnemonic_spans, layout_mode, t
         hovermode="x unified",
         showlegend=show_legend,
         legend={"orientation": "h", "yref": "container", "y": 0, "yanchor": "bottom", "x": 0},
-        uirevision="keep-zoom",  # keep the zoom when the plot is redrawn
     )
-    return figure
+    return figure, [line for _, lines_in_row in rows for line in lines_in_row]
 
 
 # ---------- Page layout ----------
 
 app = Dash(__name__, title="Spelunker Gold")
+
+
+# The anomaly catalog is a separate static website, served by the same app.
+@app.server.route("/anomalies/")
+@app.server.route("/anomalies/<path:filename>")
+def anomaly_site(filename="index.html"):
+    return send_from_directory(os.path.join(os.path.dirname(os.path.abspath(__file__)), "anomaly_site"), filename)
+
+
+# The neural networks' versions of the catalog live on the external drive.
+@app.server.route("/anomalies/data_<any(ml_anomaly, ml_anomaly_labels):table>/<path:filename>")
+def ml_site(table, filename):
+    return send_from_directory(db.ML_CATALOGS[table][1], filename)
+
+
+# The labelling page reads the answers so far, and sends each new one.
+@app.server.route("/anomalies/labels", methods=["GET", "POST"])
+def labels():
+    if request.method == "POST":
+        try:
+            db.save_label(request.json["task"], request.json["answer"])
+        except (KeyError, db.psycopg.errors.IntegrityError, db.psycopg.errors.DataError):
+            return {"error": "Unknown task or answer"}, 400
+    return db.labels()
+
 
 program_choices = db.program_ids()
 
@@ -560,6 +678,7 @@ def filter_card(number):
 
 sidebar = html.Aside(className="sidebar", children=[
     html.H1("Spelunker Gold"),
+    html.A("Browse the anomaly catalog", href="/anomalies/", target="_blank", className="small-label"),
 
     html.Label("Program ID"),
     dcc.Dropdown(id="program", options=program_choices,
@@ -596,6 +715,27 @@ sidebar = html.Aside(className="sidebar", children=[
     dcc.Store(id="filter-numbers", data=[]),
     html.Button("+ Add filter", id="add-filter", className="button add-button"),
 
+    html.Label("Jitter anomalies"),
+    dcc.Checklist(id="alarms-on", options=[{"label": "Show alarms", "value": "on"}],
+                  value=["on"], className="checklist"),
+    html.Div("Threshold (× sigma)", className="small-label"),
+    html.Div(className="smoothing-row", children=[
+        dcc.Slider(id="alarm-slider", min=MIN_ALARM_SIGMA, max=MAX_ALARM_SIGMA, step=0.1,
+                   value=DEFAULT_ALARM_SIGMA, marks={1: "1σ", 5: "5σ", 10: "10σ", 20: "20σ"},
+                   allow_direct_input=False),
+        dcc.Input(id="alarm-sigma", type="number", min=MIN_ALARM_SIGMA, step="any",
+                  value=DEFAULT_ALARM_SIGMA, debounce=True, className="text-input number-input"),
+    ]),
+    html.Div(id="alarm-count", className="alarm-count"),
+
+    html.Label("Neural network anomalies"),
+    dcc.Checklist(id="ml-catalogs", value=list(db.ML_CATALOGS), className="checklist",
+                  options=[{"label": name, "value": table} for table, (name, _) in db.ML_CATALOGS.items()]),
+    html.Div("Kinds to show", className="small-label"),
+    dcc.Checklist(id="ml-kinds", value=[], className="checklist",
+                  options=[{"label": kind.capitalize(), "value": kind} for kind in ML_KINDS]),
+    html.A("How reliable is it?", href="/anomalies/?v=labels#/discoveries", target="_blank", className="small-label"),
+
     html.Label("Layout"),
     dcc.RadioItems(
         id="layout",
@@ -616,6 +756,10 @@ sidebar = html.Aside(className="sidebar", children=[
 app.layout = html.Div(className="page", children=[
     dcc.Location(id="url"),
     dcc.Store(id="theme"),
+    dcc.Store(id="view"),     # the zoomed-in time range
+    dcc.Store(id="panning"),  # true while the pan tool is chosen
+    dcc.Store(id="reload"),   # set to ask for a complete redraw
+    dcc.Store(id="plot-id"),  # which entry of full_lines the plot was drawn from
     html.Main(className="plot-area", children=[
         dcc.Loading(dcc.Graph(id="plot", config={"displaylogo": False}), type="dot", delay_show=300),
         html.P(id="status", className="status"),
@@ -692,6 +836,20 @@ def sync_smoothing(slider_seconds, typed_seconds):
     return min(typed_seconds, MAX_SMOOTHING_SECONDS), no_update
 
 
+@app.callback(
+    Output("alarm-slider", "value"), Output("alarm-sigma", "value"),
+    Input("alarm-slider", "value"), Input("alarm-sigma", "value"),
+    prevent_initial_call=True,
+)
+def sync_alarm_sigma(slider_sigma, typed_sigma):
+    """Keep the alarm slider and its box showing the same number (the plot reads the box)."""
+    if ctx.triggered_id == "alarm-slider":
+        return no_update, slider_sigma
+    if typed_sigma is None:  # box cleared or not a valid number
+        return no_update, no_update
+    return min(typed_sigma, MAX_ALARM_SIGMA), no_update
+
+
 def selected_bin_seconds(binning, program_id, obs_nums, visits):
     if binning == "auto":
         return db.auto_bin_seconds(program_id, obs_nums, visits)
@@ -700,17 +858,79 @@ def selected_bin_seconds(binning, program_id, obs_nums, visits):
     return int(binning)
 
 
+# Remember the zoomed-in time range. Changing program forgets it (false).
+clientside_callback(
+    """(change, _program) => {
+        if (dash_clientside.callback_context.triggered.some(t => t.prop_id === 'program.value')) return false;
+        const key = Object.keys(change || {}).find(k => /^xaxis\\d*\\.(auto)?range/.test(k));
+        if (!key) return dash_clientside.no_update;
+        const axis = key.split('.')[0];
+        if (change[axis + '.autorange']) return null;
+        return change[axis + '.range'] || [change[axis + '.range[0]'], change[axis + '.range[1]']];
+    }""",
+    Output("view", "data"), Input("plot", "relayoutData"), Input("program", "value"),
+)
+
+# Panning moves through time only: a vertical drag would shift one panel and not the others.
+clientside_callback(
+    """(change, figure) => {
+        if (!change || !change.dragmode) return [dash_clientside.no_update, dash_clientside.no_update];
+        const panning = change.dragmode === 'pan', layout = {...figure.layout, dragmode: change.dragmode};
+        for (const key of Object.keys(layout).filter(k => /^yaxis/.test(k) && k !== 'yaxis99' && layout[k].type !== 'category'))
+            layout[key] = {...layout[key], fixedrange: panning};
+        return [{...figure, layout}, panning];
+    }""",
+    Output("plot", "figure", allow_duplicate=True), Output("panning", "data"),
+    Input("plot", "relayoutData"), State("plot", "figure"), prevent_initial_call=True,
+)
+
+full_lines = {}  # plot ID -> every point of its lines, for zooming in. Only the newest two are kept.
+
+
+def view_in_mjd(view):
+    """The zoomed-in time range from the browser as (start, end) in MJD, or None."""
+    if not view:
+        return None
+    return tuple((pd.Timestamp(time) - pd.Timestamp(0)) / pd.Timedelta(days=1) + 40587 for time in view)
+
+
 @app.callback(
-    Output("plot", "figure"), Output("status", "children"),
+    Output("plot", "figure", allow_duplicate=True), Output("reload", "data"),
+    Input("view", "data"), State("plot-id", "data"), prevent_initial_call=True,
+)
+def redraw_zoomed(view, plot_id):
+    """After zooming, draw the visible part again in as much detail as fits."""
+    if view is False:
+        return no_update, no_update  # a new program is loading
+    if plot_id not in full_lines:
+        return no_update, plot_id  # newer plots (in other tabs) took its place: load it again
+    lines = full_lines[plot_id]
+    if all(len(line["points"]) <= MAX_DRAWN_POINTS for line in lines):
+        return no_update, no_update  # every point is already drawn
+    patch = Patch()
+    traces = [trace for line in lines for trace in line_traces(line, view_in_mjd(view))]
+    for number, trace in enumerate(traces):
+        for key, values in trace.items():
+            patch["data"][number][key] = values
+    return patch, no_update
+
+
+@app.callback(
+    Output("plot", "figure"), Output("status", "children"), Output("alarm-count", "children"),
+    Output("plot-id", "data"),
     Input("program", "value"), Input("obs", "value"), Input("visit", "value"),
     Input("series", "value"), Input("mnemonics", "value"), Input("token", "value"),
     Input("layout", "value"), Input("binning", "value"), Input("theme", "data"),
+    Input("alarms-on", "value"), Input("alarm-sigma", "value"), Input("ml-kinds", "value"),
+    Input("ml-catalogs", "value"),
     Input({"type": "filter-series", "index": ALL}, "value"),
-    Input({"type": "filter-smoothing", "index": ALL}, "value"),
-    State({"type": "filter-series", "index": ALL}, "id"),
+    Input({"type": "filter-smoothing", "index": ALL}, "value"), Input("reload", "data"),
+    State({"type": "filter-series", "index": ALL}, "id"), State("view", "data"),
+    State("panning", "data"),
 )
 def update_plot(program_id, obs_nums, visits, series_names, mnemonic_names, token,
-                layout_mode, binning, theme, filter_series, filter_smoothing, filter_ids):
+                layout_mode, binning, theme, alarms_on, alarm_sigma, ml_kinds, ml_catalogs, filter_series, filter_smoothing, _reload,
+                filter_ids, view, panning):
     theme = theme or "light"
     filters = [
         (filter_id["index"], names, smoothing or 0)
@@ -723,14 +943,23 @@ def update_plot(program_id, obs_nums, visits, series_names, mnemonic_names, toke
     series_to_load = [name for name in db.SERIES if name in wanted]
     mnemonics_to_load = [name for name in MNEMONICS if name in wanted]
     if program_id is None:
-        return message_figure("No programs in the database yet.", theme), ""
+        return message_figure("No programs in the database yet.", theme), "", "", None
     if not series_to_load and not mnemonics_to_load:
-        return message_figure("Choose something to plot on the right.", theme), ""
+        return message_figure("Choose something to plot on the right.", theme), "", "", None
 
-    bin_seconds = selected_bin_seconds(binning, program_id, obs_nums, visits)
-    data = db.time_series(series_to_load, program_id, obs_nums, visits, bin_seconds)
+    try:
+        bin_seconds = selected_bin_seconds(binning, program_id, obs_nums, visits)
+        data = db.time_series(series_to_load, program_id, obs_nums, visits, bin_seconds)
+    except (db.psycopg.errors.IoError, db.psycopg.errors.UndefinedFile):
+        return message_figure("Can't read this program's fits. Is the external drive connected?", theme), "", "", None
     if data.empty:
-        return message_figure("No data for this selection.", theme), ""
+        return message_figure("No data for this selection.", theme), "", "", None
+    # Only programs loaded with load_database.py have photometry: skip its empty panel.
+    no_flux = "flux" in series_to_load and data["flux"].isna().all()
+    if no_flux:
+        series_to_load.remove("flux")
+        if not series_to_load and not mnemonics_to_load:
+            return message_figure("This program has no optimized flux. Choose another series.", theme), "", "", None
 
     observation_windows = {
         obs: (obs_data["time_mjd"].min(), obs_data["time_mjd"].max())
@@ -762,10 +991,46 @@ def update_plot(program_id, obs_nums, visits, series_names, mnemonic_names, toke
                 errors.append(f"{series_label(name)} adds little to filter {number}"
                               + (f" (|r| = {correlation:.2f} with {series_label(names[0])} within files)"
                                  if correlation is not None else " (no overlapping data)"))
+    # Alarms always use every frame, so the count doesn't depend on the time bins.
+    alarms, alarm_count = [], ""
+    if alarms_on:
+        alarm_sigma = alarm_sigma or DEFAULT_ALARM_SIGMA  # box cleared
+        frames = jitter_frames(program_id, tuple(obs_nums or []), tuple(visits or []), db.data_version())
+        alarms = anomaly.detect(frames, alarm_sigma)
+        alarm_count = [html.Span(f"{len(alarms):,}", className="alarm-number"),
+                       f" alarm{'' if len(alarms) == 1 else 's'} above {alarm_sigma:g}σ"]
+
+    event_tracks = {MNEMONICS[name][0]: (spans, THEMES[theme]["muted"], False) for name, spans in mnemonic_spans.items()}
+    if ml_kinds:
+        found = {table: db.ml_anomalies(table, program_id, obs_nums, visits) for table in db.ML_CATALOGS if table in ml_catalogs}
+        for kind in (kind for kind in ML_KINDS if kind in ml_kinds):
+            for table, events in found.items():
+                spans = events.loc[events["kind"] == kind, ["start_mjd", "end_mjd", "confidence"]].to_numpy()
+                trained_on = "my labels" if table == "ml_anomaly_labels" else "simulated"
+                event_tracks[f"{kind.capitalize()}, {trained_on} ({len(spans):,})"] = (
+                    spans, SERIES_COLORS[theme][ML_KINDS[kind]], True)
+
+    if no_flux:
+        errors.append("No optimized flux for this program")
     if errors:
         status += " · " + "; ".join(errors)
-    figure = build_figure(data, shown_points, fused_lines, mnemonic_spans, layout_mode, theme)
-    return figure, status
+    view = view_in_mjd(view)
+    if view and not data["time_mjd"].between(*view).any():
+        view = None  # zoomed in on another program or observation
+    figure, lines = build_figure(data, shown_points, fused_lines, event_tracks, alarms, layout_mode, theme, view)
+    figure.update_layout(uirevision=str(program_id))  # keep the zoom until the program changes
+    if view:  # a newly added panel doesn't know the zoom yet
+        figure.update_xaxes(range=[mjd_to_utc(time) for time in view])
+    if panning:
+        figure.update_layout(dragmode="pan")
+        figure.update_yaxes(fixedrange=True)
+    if any(len(line["points"]) > MAX_DRAWN_POINTS for line in lines):
+        status += " · zoom in for full detail"
+    plot_id = uuid.uuid4().hex
+    full_lines[plot_id] = lines
+    for old in list(full_lines)[:-2]:
+        full_lines.pop(old, None)
+    return figure, status, alarm_count, plot_id
 
 
 @app.callback(

@@ -49,6 +49,27 @@ docker compose exec db psql -U spelunker spelunker_gold \
   -c "SELECT file_name, count(*) FROM gaussian_fit JOIN guide_star_file USING (file_id) GROUP BY 1;"
 ```
 
+### All other programs
+
+`load_fits.py` adds the fits of every guide star visit made for the anomaly
+catalog (314 programs, about 180 million frames), including 1-sigma errors:
+
+```bash
+python load_fits.py         # skips whatever is already loaded
+```
+
+- They are stored compactly in `fit_series`, one row per file with one array
+  element per frame, about 8 GB **on the external drive**. Connect the drive
+  before starting the database. Without it, use
+  `FIT_STORAGE=./no_fits docker compose up -d`; only program 1534 then works.
+- Use the `frame_fit` view for normal one-row-per-frame queries. Always filter
+  by program or file:
+  `SELECT time_mjd, x_centroid FROM frame_fit WHERE program_id = 1080;`
+- Differences from Spelunker's fits: hot pixels are left out, failed fits are
+  NULL, and there is no optimized photometry. For program 1534 (one file compared)
+  the two agree to 0.1% in position, amplitude and width, 1% in errors and
+  about 3% in background.
+
 ## Explorer (web app)
 
 A web page for searching the database and plotting any part of it:
@@ -63,7 +84,7 @@ parameters to plot (Gaussian fit parameters and optimized photometry),
 JWST engineering mnemonics, the layout and the time binning. Everything is
 drawn on one plot with one time axis; long gaps (such as months between
 observations) are hidden from the axis and each observation is labeled.
-Zoom by dragging; double-click to reset.
+Zoom by dragging; double-click to reset. The pan tool moves through time only.
 
 - **Stacked** shows one panel per line, all sharing the time axis.
   **One axis** standardizes every line, as (value − median) / robust std dev,
@@ -84,9 +105,20 @@ Zoom by dragging; double-click to reset.
   position and PSF width, FGS1/FGS2 detector and electronics temperatures,
   stored momentum, NIRISS filter wheel current, HGA, momentum unloads and the
   cosmic-ray flag.
-- **Fit errors**: Gaussian-fit series (and major/minor width) are drawn with a
-  shaded ±1σ band from their per-frame fit errors, also shown on hover. Flux,
-  jitter and mnemonics have no per-frame errors. A few absurd errors are cut
+- **Jitter anomalies** are marked with an orange line down every panel and a
+  warning sign on top (hover for its number and size); the sidebar shows how many
+  there are. A frame is anomalous when jitter > normal + k × σ. *Normal* is the
+  median jitter of its file. σ is the frame's jitter error, propagated from the
+  X and Y centroid fit errors in its 16-frame window:
+  σ² = Σ[(xᵢ − x̄)² σxᵢ² + (yᵢ − ȳ)² σyᵢ²] / ((n − 1) · jitter)².
+  Set k with the slider or by typing it (default 5). Anomalous frames less than
+  1 s apart count as one alarm. Every frame is always tested, whatever the time
+  bins, so a short alarm may not stand out in a binned line: choose **None** to
+  see it. Only high jitter counts. Broken fits (e.g. after the guide star is lost)
+  have huge errors, so they do **not** raise an alarm.
+- **Fit errors**: Gaussian-fit series (and major/minor width and jitter) are drawn with a
+  shaded ±1σ band from their per-frame fit errors, also shown on hover. Flux
+  and mnemonics have no per-frame errors. A few absurd errors are cut
   off one data range beyond the data so they don't stretch the axis.
 - **Kalman filters** fuse several time series into one. Press **+ Add filter**,
   pick the series to combine in its dropdown (Gaussian fit parameters, derived
@@ -116,10 +148,75 @@ Zoom by dragging; double-click to reset.
   so it follows the time-bin setting.
 - **Auto** binning keeps plots under 20,000 points by taking the median of
   each time bin. Choose **None** to see every frame.
+  At most 8,000 points per line are drawn at once, always keeping the highest
+  and lowest, and zooming in loads the rest.
 - The y-axis shows the middle 99% of values so failed fits don't flatten the
   plot. Double-click to see the full range.
 - **Download CSV** saves the plotted database values.
 - Follows your system's light or dark mode.
 
 Files: `app.py` (page, plots and mnemonics), `db.py` (queries), `kalman.py`
-(Kalman filter and RTS smoother), `assets/style.css`.
+(Kalman filter and RTS smoother), `anomaly.py` (jitter alarms), `assets/style.css`.
+
+## Anomaly catalog
+
+A website with every anomaly found in 1,818 visits, sorted into 21 types, each
+instance drawn with its start and end, plus a Discoveries page:
+
+```bash
+python app.py               # then open http://127.0.0.1:8050/anomalies/
+python load_anomalies.py    # optional: put the catalog into PostgreSQL
+```
+
+`load_anomalies.py` fills two tables, `anomaly_type` and `anomaly` (columns are
+explained in `anomaly_schema.sql`). The website reads its own files in
+`anomaly_site/data/` (about 90 MB), so it works without the database.
+The Methods page explains how anomalies were found and the limits.
+
+### Neural network version
+
+Open http://127.0.0.1:8050/anomalies/?v=ml, or use the switch at the top of the
+catalog. In the main app, tick kinds under **Neural network anomalies** to shade
+them on the plot and list them in the Events row. Two networks can be compared
+there: one trained on simulated events, one also trained on your labels.
+
+The network (`ml/`) learned from fake anomalies added to real, quiet guide star
+images. To rebuild everything (needs PyTorch, SciPy and the external drive):
+
+```bash
+python ml/simulate.py       # fake events drawn into real images, then refitted
+python ml/train.py          # train the network (uses the GPU if there is one)
+python ml/catalog.py        # run it over all real files and build the website data
+python ml/evaluate.py       # performance plots
+python load_anomalies.py    # put the catalogs into PostgreSQL
+```
+
+### Labelling by hand
+
+Open http://127.0.0.1:8050/anomalies/?v=ml#/label and press a number key for what
+you see. Answers go into the `label` table; `label_task` says who found each
+event and what they called it (columns are explained in `label_schema.sql`).
+`python ml/choose_labels.py` made the list; it refuses to run again once labels
+exist.
+
+### Training on your labels
+
+This makes a third catalog, http://127.0.0.1:8050/anomalies/?v=labels, and the
+table `ml_anomaly_labels`. The first network and its catalog are kept.
+
+```bash
+docker compose exec -T db psql -U spelunker spelunker_gold < ml/export_labels.sql \
+  > /Volumes/GalagaResearch/Developer/spelunker_gold_ml/labels.csv
+python ml/train_on_labels.py   # train, and test on programs left out of training
+python ml/catalog.py labels    # run it over all real files
+python load_anomalies.py
+```
+
+The labels can't also grade the final network, because it has seen them. Its
+Performance page shows the result of training without some programs and testing
+on those. A new test of the final network needs new labels.
+
+`data.py` reads the fits, `model.py` holds the network, and `gaussfit.py` is the
+fast Gaussian fitter. Training data, model and website files are stored in
+`/Volumes/GalagaResearch/Developer/spelunker_gold_ml`; set `ML_SITE` if you move
+its `site` folder (`site_labels` must be next to it).

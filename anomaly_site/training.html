@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Training on your labels</title><link rel="stylesheet" href="style.css">
+<style>progress{width:100%;height:14px;accent-color:var(--accent)}path{fill:none;stroke-width:2;vector-effect:non-scaling-stroke}h2{margin-bottom:0}svg{max-width:760px}</style></head>
+<body><main><h1>Training on your labels</h1><progress id="bar" max="1" value="0"></progress><p id="now" role="status">Waiting for training to start.</p>
+<h2>Loss on your labels</h2><div id="c0"></div><h2>Loss on simulated events</h2><div id="c1"></div>
+<p class="muted small">Lower is better. One epoch is about one look at every label used in that round. Rounds 1 to 5 each leave out a fifth of the programs for testing; round 6 uses every label and is the one that is kept. The current round is blue, earlier ones grey. Hover over a point for its value.</p></main>
+<script>
+// Reads progress.json, written by ml/train_on_labels.py after every epoch, and redraws every 2 seconds.
+const W=760,H=240,L=52,T=16,B=36,$=id=>document.getElementById(id);
+const time=s=>s<90?`${Math.round(s)} s`:`${Math.round(s/60)} min`;
+function chart(rounds,which){
+ const all=rounds.flat().map(e=>e[which]),top=Math.max(...all,.01)*1.05,last=Math.max(...rounds.map(r=>r.length),2);
+ const X=i=>L+i/(last-1)*(W-L-16),Y=v=>T+(1-v/top)*(H-T-B);
+ const grid=[0,.5,1].map(f=>`<line class="ax" x1="${L}" x2="${W-16}" y1="${Y(f*top)}" y2="${Y(f*top)}"/><text x="${L-8}" y="${Y(f*top)+4}" text-anchor="end">${(f*top).toFixed(2)}</text>`).join('');
+ const ticks=[...Array(last).keys()].filter(i=>i%Math.ceil(last/10)==0).map(i=>`<text x="${X(i)}" y="${H-16}" text-anchor="middle">${i+1}</text>`).join('');
+ const lines=rounds.map((r,k)=>{const now=k==rounds.length-1,color=now?'var(--accent)':'var(--muted)';
+  return `<g opacity="${now?1:.35}"><path stroke="${color}" d="${r.map((e,i)=>(i?'L':'M')+X(i)+' '+Y(e[which])).join('')}"/>${r.map((e,i)=>`<circle cx="${X(i)}" cy="${Y(e[which])}" r="${now?4:2}" fill="${color}"><title>Round ${k+1}, epoch ${i+1}: ${e[which].toFixed(3)}</title></circle>`).join('')}</g>`}).join('');
+ return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Loss per epoch">${grid}${ticks}<text x="${W-16}" y="${H-2}" text-anchor="end">Epoch</text>${lines}</svg>`}
+async function update(){
+ try{const p=await(await fetch('data_ml_anomaly_labels/progress.json',{cache:'no-store'})).json(),n=p.rounds.length;
+  const share=p.done?1:n?(n-1+p.step/p.steps)/p.of:0,spent=p.now-p.started;$('bar').value=share;
+  $('now').textContent=p.done?`Finished in ${time(spent)}.`:n?`${Math.round(100*share)}% · round ${n} of ${p.of}, step ${p.step} of ${p.steps} · about ${time(spent/share-spent)} left`:'Loading the data.';
+  [0,1].forEach(i=>$('c'+i).innerHTML=n?chart(p.rounds,i):'');if(p.done)return}catch{}
+ setTimeout(update,2000)}
+update()
+</script></body></html>
