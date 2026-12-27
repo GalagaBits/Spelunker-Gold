@@ -7,9 +7,9 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
                                QVBoxLayout, QWidget)
 
 # The colors in dark mode and in light mode
-DARK = {"background": "#000000", "text": "#efefef", "marks": "#7fd4ff", "label": (0, 0, 0, 150),
+DARK = {"background": "#000000", "text": "#efefef", "marks": "#39ff14", "label": (0, 0, 0, 150),
         "buttons": "rgba(40, 40, 40, 210)", "hover": "#606060", "chosen": "#2f7fae"}
-LIGHT = {"background": "#ffffff", "text": "#191919", "marks": "#1c8fe3", "label": (255, 255, 255, 200),
+LIGHT = {"background": "#ffffff", "text": "#191919", "marks": "#1fdc00", "label": (255, 255, 255, 200),
          "buttons": "rgba(235, 235, 235, 225)", "hover": "#c4c4c4", "chosen": "#8fcdf5"}
 ROOM = 250  # empty space around everything, in pixels
 
@@ -241,7 +241,7 @@ class SkyMap(QWidget):
         circles = plot.plot(x, y, pen=None, symbol="o", symbolSize=20, symbolBrush=None)
         labels = []
         for i, star in enumerate(stars.itertuples()):
-            label = pg.TextItem(f"{star.Index + 1}. {star.gdstarid}\nvisit {star.visits}")
+            label = pg.TextItem(f"{star.Index + 1}. {star.gdstarid}\n{star.visits}")
             label.setPos(x[i], y[i])
             plot.addItem(label, ignoreBounds=True)
             labels.append(label)
@@ -264,7 +264,7 @@ class SkyMap(QWidget):
             for side in ("bottom", "left"):
                 plot.getAxis(side).setPen(colors["text"])
                 plot.getAxis(side).setTextPen(colors["text"])
-            path.setPen(pg.mkPen(colors["marks"] + "c0", width=3))
+            path.setPen(pg.mkPen(colors["marks"], width=3))
             circles.setSymbolPen(pg.mkPen(colors["marks"], width=3))
             for label in labels:
                 label.setColor(colors["text"])

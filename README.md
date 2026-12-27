@@ -59,6 +59,13 @@ is the temperature of the part that holds this mirror and the telescope's third 
 In the **Combined** plot, every line shows how far it is from its own median, in σ: how much it usually
 varies. That way, series with different units fit in one plot. The names still show the real values.
 
+The menu under the token box chooses the visits. Click a name to open one visit or a whole observation, or
+tick several visits, also of different observations, and press **Open**. They are then shown together, in
+order of time. The empty time between them, which can be months, is cut short. The time axis still shows the
+real MJD. **Labels** turns the names of the visits and the guide stars above the plots on or off. The tables
+in the **Info** menu cover all open visits. The **Fit**, **Plot** and **Export** menus use the visit of the
+current frame.
+
 The menus **Fit**, **Plot**, **Export** and **Info** hold the original Spelunker's functions.
 
 **Plot > Identification images** is new. It merges the big pictures that Webb took to find the guide stars, of

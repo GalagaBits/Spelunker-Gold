@@ -1,9 +1,9 @@
-"""Everything about one visit: its images, its fits and its jitter.
+"""Everything about one visit: its images, its fits and its jitter. join() makes one out of several.
 
 All times in the app are Modified Julian Dates (MJD, in UTC): the number of days since
 17 November 1858. So a difference between two times is in days, and SECOND is one second.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -15,6 +15,13 @@ from spelunker_gold.fitting import fit_visit, in_order
 
 SECOND = 1 / 86400    # one second, in days
 FRAME = 0.064 * SECOND  # the time between two frames, in days
+
+
+class NoFrames(ValueError):
+    """Raised when a visit can't be shown."""
+
+    def __str__(self):
+        return "The files of this visit hold no usable frames."
 
 
 @dataclass
@@ -31,10 +38,34 @@ class Visit:
     series: dict           # everything that can be plotted: name -> one value per frame
     sigmas: np.ndarray     # how unusual the jitter is
     peaks: np.ndarray      # True where the jitter has a peak
+    joined: tuple = ()     # the separate visits, if join() made this one. Then observation and number are 0.
+
+    @property
+    def parts(self):
+        """The separate visits, in order of time. Usually that is only this one."""
+        return self.joined or (self,)
 
     @property
     def name(self):
+        if self.joined:
+            return f"{self.program}_{len(self.joined)}_visits"
         return visit_name(self.program, self.observation, self.number)
+
+    def part_of(self, frame):
+        """The separate visit that a frame is in, and the number of its first frame here."""
+        first = 0
+        for part in self.parts:
+            if frame < first + len(part.time):
+                break
+            first += len(part.time)
+        return part, first
+
+    def spread_out(self, part, values):
+        """Values for the frames of one part -> values for all frames, with NaN in the other parts."""
+        everywhere = np.full(len(self.time), np.nan)
+        first = np.searchsorted(self.time, part.time[0])
+        everywhere[first:first + len(values)] = values
+        return everywhere
 
     def alarms(self, threshold):
         """The frames with a jitter alarm."""
@@ -66,7 +97,7 @@ def load_visit(program, observation, number, names, token, progress, stop):
     download(names, token, progress, stop)
     files = in_order(names["name"])
     if not files:
-        raise ValueError("The files of this visit hold no usable frames.")
+        raise NoFrames
     table = fit_visit(program, observation, number, files, progress, stop)
 
     progress("Reading the images", 0)
@@ -92,3 +123,29 @@ def load_visit(program, observation, number, names, token, progress, stop):
 
     return Visit(program, observation, number, files, table, images, time, file_number,
                  first_frames, series, sigmas, peaks)
+
+
+def join(visits):
+    """Make one long visit out of several, in order of time."""
+    visits = sorted(visits, key=lambda visit: visit.time[0])
+    if len(visits) == 1:
+        return visits[0]
+    frames = np.cumsum([0, *(len(visit.time) for visit in visits)])      # where each visit starts
+    files = np.cumsum([0, *(len(visit.first_frames) for visit in visits)])
+    images = np.concatenate([visit.images for visit in visits])
+    # The separate visits now only point into the long list of images, so that nothing is in memory twice.
+    parts = tuple(replace(visit, images=images[start:end])
+                  for visit, start, end in zip(visits, frames[:-1], frames[1:]))
+    return Visit(
+        visits[0].program, 0, 0,
+        [file for visit in visits for file in visit.files],
+        pd.concat([visit.table for visit in visits], ignore_index=True),
+        images,
+        np.concatenate([visit.time for visit in visits]),
+        np.concatenate([visit.file_number + first for visit, first in zip(visits, files)]).astype(np.int32),
+        np.concatenate([visit.first_frames + first for visit, first in zip(visits, frames)]),
+        {name: np.concatenate([visit.series[name] for visit in visits]) for name in visits[0].series},
+        np.concatenate([visit.sigmas for visit in visits]),
+        np.concatenate([visit.peaks for visit in visits]),
+        parts,
+    )

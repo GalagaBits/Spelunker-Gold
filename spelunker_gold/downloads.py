@@ -10,6 +10,7 @@ program 01534, observation 001, visit 002. Files of long visits also have "-seg0
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from itertools import groupby
 from pathlib import Path
 
 import pandas as pd
@@ -43,6 +44,15 @@ def path_of(name):
 def visit_name(program, observation, visit):
     """The start of the names of all files we make, for example 1534_obs1_visit2."""
     return f"{program}_obs{observation}_visit{visit}"
+
+
+def readable(visits, between="; "):
+    """Write visits for people: [(1, 2), (1, 3), (4, 1)] -> "Obs. 1 Visits 2, 3; Obs. 4 Visit 1"."""
+    texts = []
+    for observation, group in groupby(visits, key=lambda visit: visit[0]):
+        numbers = [str(number) for _, number in group]
+        texts.append(f"Obs. {observation} Visit{'s' if len(numbers) > 1 else ''} {', '.join(numbers)}")
+    return between.join(texts)
 
 
 def list_files(program, token=None):

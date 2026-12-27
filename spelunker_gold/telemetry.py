@@ -95,6 +95,12 @@ def fetch(code, visit, token):
     return table.reset_index(drop=True)
 
 
+def fetch_all(code, visit, token):
+    """The same, but if several visits were joined into one, for all of them together."""
+    tables = [fetch(code, part, token) for part in visit.parts]
+    return pd.concat(tables).drop_duplicates("time").sort_values("time", ignore_index=True)
+
+
 def segments(time):
     """Number the stretches without a gap: 0, 1, 2... so that lines don't bridge the gaps."""
     if len(time) < 2:

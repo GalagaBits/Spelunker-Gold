@@ -5,7 +5,8 @@
 //   showPart(part, reset)     show another part of the visit
 //   moveMarker(time, values)  move the line that shows the current frame
 //
-// Times are Modified Julian Dates (MJD).
+// Times are Modified Julian Dates (MJD). With several visits, the empty time between them is cut short, so
+// then a place in the plot isn't the real time. See TimeScale in plots.py, and realTime() below.
 
 // Heights and widths in pixels
 const PANEL_HEIGHT = 62;    // the least height of a plot
@@ -13,6 +14,8 @@ const ROW_HEIGHT = 17;      // a row with events
 const LEFT = 185;           // room for the names and the numbers
 const TOP = 30;             // room for Plotly's buttons
 const BOTTOM = 50;          // room for the time axis
+const RIGHT = 12;
+const LABEL_SIZE = 10;      // the letters of the labels in the event rows
 const NAME_HEIGHT = 34;     // a name with its value, in the combined plot
 
 // The combined plot shows every line as its distance from its own median, in σ (how much it
@@ -24,10 +27,12 @@ const plot = document.getElementById("plot");
 const marker = document.getElementById("marker");
 const values = document.getElementById("values");
 const buttons = document.getElementById("buttons");
+const mouseTime = document.getElementById("mouseTime");
 
 let bridge = null;    // the functions in Python that we can call
 let plots = null;     // what to draw, from plots.py
 let part = null;      // the points of the visible part, from plots.py
+let names = [];       // the names of the lines, on the left
 let now = null;       // the time of the current frame
 let heights = new Map();  // the height scales that the user chose: name of the plot -> [low, high]
 let connected = false;  // do we listen to the plot yet?
@@ -67,22 +72,93 @@ function makeBand({ color, opacity, spans }, top) {
 }
 
 
+// The MJD at a place in the plot.
+function realTime(place) {
+  const { shown, real } = plots.scale;
+  let i = 1;
+  while (i < shown.length - 1 && place > shown[i]) i++;
+  const share = (place - shown[i - 1]) / (shown[i] - shown[i - 1]);
+  return real[i - 1] + share * (real[i] - real[i - 1]);
+}
+
+
+// The settings for the numbers on the time axis. "ticks" is null if Plotly can choose them itself.
+function tickSettings(ticks) {
+  if (ticks === null) return { "xaxis.tickmode": "auto" };
+  return { "xaxis.tickmode": "array", "xaxis.tickvals": ticks.places, "xaxis.ticktext": ticks.texts };
+}
+
+
+// Where every event row goes. Heights count from the bottom row, in units of ROW_HEIGHT. Rows with labels are 2 high.
+function placeRows(rows) {
+  const units = rows.map((row) => (row.texts ? 2 : 1));
+  const total = units.reduce((sum, unit) => sum + unit, 0);
+  let top = total;
+  const middles = units.map((unit) => { top -= unit; return top + unit / 2; });
+  return { units, total, middles };
+}
+
+
 // Makes the marks of one event row.
-function makeRow({ name, color, spans }, height) {
+function makeRow({ name, color, spans, texts, bars }, middle, units) {
   const x = [];
   const y = [];
   for (const [start, end] of spans) {
-    x.push(start, end, null);  // null: don't connect it to the next one
-    y.push(height, height, null);
+    x.push(start, bars || !texts ? end : start, null);  // null: don't connect it to the next one
+    y.push(middle, middle, null);
   }
+  const size = ROW_HEIGHT * units - 6;
   return {
     x, y, name,
-    mode: "lines+markers",
-    line: { color, width: 11 },
-    marker: { symbol: "line-ns", size: 11, line: { color, width: 2 } },  // a small upright line
+    mode: bars ? "lines" : "lines+markers",
+    line: { color, width: size },
+    marker: { symbol: "line-ns", size, line: { color, width: 2 } },  // a small upright line
     yaxis: "y",
-    hoverinfo: "x+name",
+    hoverinfo: bars ? "skip" : "x+name",
   };
+}
+
+
+// How wide a label is, in pixels. <br> starts a new line.
+const pen = document.createElement("canvas").getContext("2d");
+function labelWidth(text) {
+  pen.font = `${LABEL_SIZE}px system-ui, sans-serif`;
+  return Math.max(...text.split("<br>").map((line) => pen.measureText(line).width)) + 6;
+}
+
+
+// Makes the labels of the event rows, for the part of the plot between two places. They are always inside that
+// part: in the middle of a bar, or just after the start of something. A label that doesn't fit next to the others
+// goes one line lower. If there is no room there either, it is left out until you zoom in.
+function makeLabels([from, to]) {
+  const { middles } = placeRows(plots.rows);
+  const width = document.documentElement.clientWidth - LEFT - RIGHT;
+  const pixels = (place) => (place - from) / (to - from) * width;
+  const labels = [];
+  plots.rows.forEach(({ color, spans, texts, bars }, i) => {
+    if (!texts) return;
+    const lines = bars ? [middles[i]] : [middles[i] + 0.5, middles[i] - 0.5];
+    const taken = lines.map(() => 0);  // how far each line is full, in pixels
+    spans.forEach(([start, end], k) => {
+      if (end < from || start > to) return;  // not visible
+      const first = Math.max(pixels(start), 0);
+      const last = Math.min(pixels(end), width);
+      const size = labelWidth(texts[k]);
+      const wish = bars ? (first + last - size) / 2 : first + 3;
+      const left = Math.max(0, Math.min(wish, width + RIGHT - size));  // it may use the empty edge
+      const line = taken.findIndex((full) => left >= full);
+      if (line === -1) return;
+      taken[line] = left + size + 2;
+      labels.push({
+        text: texts[k],
+        font: { color: bars ? "#ffffff" : color, size: LABEL_SIZE },
+        bgcolor: bars ? color : (plots.dark ? "#000000" : "#ffffff"),  // so that nothing runs through the text
+        x: from + (left + size / 2) / width * (to - from), y: lines[line], yref: "y",
+        borderpad: 1, showarrow: false,
+      });
+    });
+  });
+  return labels;
 }
 
 
@@ -144,7 +220,8 @@ function draw() {
   const lines = dark ? "#262626" : "#e6e6e6";
 
   // Use the whole window. If there are too many plots for that, the page scrolls.
-  const rowsHeight = ROW_HEIGHT * rows.length + 6;
+  const { units, total, middles } = placeRows(rows);
+  const rowsHeight = ROW_HEIGHT * total + 6;
   const least = combined ? Math.max(300, NAME_HEIGHT * series.length) : PANEL_HEIGHT * series.length;
   const height = Math.max(window.innerHeight, TOP + BOTTOM + rowsHeight + least);
   // Show the scrollbar only if it is needed. This comes first, because it changes the width.
@@ -153,11 +230,14 @@ function draw() {
   const panels = combined ? Math.min(1, series.length) : series.length;  // how many plots
   const panelHeight = (inside - rowsHeight) / panels;
 
-  const traces = rows.map((row, i) => makeRow(row, rows.length - i - 0.5));
+  const traces = rows.map((row, i) => makeRow(row, middles[i], units[i]));
+  // Next to the mouse, Plotly writes the place in the plot. If that isn't the real time, leave it out,
+  // and show our own text instead (see "mousemove").
+  if (plots.scale) traces.forEach((trace) => { if (trace.hoverinfo !== "skip") trace.hoverinfo = "name"; });
   const layout = {
     width: document.documentElement.clientWidth,
     height,
-    margin: { l: LEFT, r: 12, t: TOP, b: BOTTOM },
+    margin: { l: LEFT, r: RIGHT, t: TOP, b: BOTTOM },
     paper_bgcolor: background,
     plot_bgcolor: background,
     font: { family: "system-ui, sans-serif", size: 12, color: text },
@@ -169,7 +249,6 @@ function draw() {
     uirevision: visit,  // while this stays the same, Plotly keeps the chosen tool, such as Pan
     shapes: bands.filter((band) => band.spans.length > 0)
       .map((band) => makeBand(band, 1 - rowsHeight / inside)),
-    annotations: [],
     xaxis: {
       range: part.zoom,
       uirevision: Math.random(),  // but plots.py decides which time is visible
@@ -182,12 +261,15 @@ function draw() {
       exponentformat: "none",
       nticks: 8,
       hoverformat: ".7f",
+      tickmode: part.ticks ? "array" : "auto",
+      tickvals: part.ticks?.places,
+      ticktext: part.ticks?.texts,
     },
     yaxis: {
       domain: [1 - rowsHeight / inside, 1],
-      range: [0, rows.length],
+      range: [0, total],
       fixedrange: true,  // can't be zoomed
-      tickvals: rows.map((_, i) => rows.length - i - 0.5),
+      tickvals: middles,
       ticktext: rows.map((row) => row.name),
       showgrid: false,
       zeroline: false,
@@ -212,10 +294,11 @@ function draw() {
     if (!combined) buttons.append(makeButtons(i, TOP + rowsHeight + i * panelHeight));
   }
 
+  names = [];
   series.forEach((one, i) => {
     // Where the name goes: at its own plot, or below the previous name
     const top = 1 - (rowsHeight + i * (combined ? NAME_HEIGHT : panelHeight)) / inside;
-    layout.annotations.push({
+    names.push({
       text: `<b>${one.name}</b>`,
       font: { color: one.color },
       xref: "paper", yref: "paper", x: 0, y: top,
@@ -228,6 +311,7 @@ function draw() {
       yaxis: combined ? "y2" : `y${i + 2}`,
       mode: "lines",
       line: { color: one.color, width: 1 },
+      hoverinfo: plots.scale ? "y" : "all",
       hovertemplate: combined ? `${one.name}: %{y:.2f}<extra></extra>` : `%{y:.${one.digits}~g}<extra></extra>`,
     });
 
@@ -237,6 +321,8 @@ function draw() {
     value.style.top = `${TOP + (1 - top) * inside + 17}px`;
     values.append(value);
   });
+
+  layout.annotations = [...names, ...makeLabels(part.zoom)];
 
   document.body.className = dark ? "dark" : "";
   document.documentElement.style.colorScheme = dark ? "dark" : "light";  // the color of the scrollbar
@@ -255,7 +341,11 @@ function draw() {
 function showPart(newPart, reset) {
   part = newPart;
   if (plots === null) return;
-  const change = { "xaxis.range": part.zoom };
+  const change = {
+    "xaxis.range": part.zoom,
+    ...tickSettings(part.ticks),
+    annotations: [...names, ...makeLabels(part.zoom)],
+  };
   if (reset) {
     heights.clear();
     const panels = plots.combined ? Math.min(1, plots.series.length) : plots.series.length;
@@ -265,7 +355,7 @@ function showPart(newPart, reset) {
   const numbers = part.lines.map((_, i) => plots.rows.length + i);
   const points = { x: part.lines.map((line) => line.x), y: part.lines.map((line) => line.y) };
   if (numbers.length > 0) Plotly.update(plot, points, change, numbers);
-  else Plotly.relayout(plot, { "xaxis.range": part.zoom });
+  else Plotly.relayout(plot, change);
 }
 
 
@@ -313,8 +403,19 @@ function listen() {
 
 
 // Shows the buttons of the plot that the mouse is over, and hides the others.
+// If the empty time between visits is cut short, this also shows the real time at the mouse.
 document.addEventListener("mousemove", (event) => {
+  if (plots === null || !plot._fullLayout) return;
   const y = event.clientY - plot.getBoundingClientRect().top;
+  const time = plot._fullLayout.xaxis;
+  const x = event.clientX - plot.getBoundingClientRect().left - time._offset;
+  const inside = plots.scale && x >= 0 && x <= time._length;
+  mouseTime.style.display = inside ? "block" : "none";
+  if (inside) {
+    mouseTime.textContent = realTime(time.p2l(x)).toFixed(7);
+    mouseTime.style.left = `${time._offset + x}px`;
+    mouseTime.style.top = `${plot._fullLayout.height - BOTTOM + 3}px`;
+  }
   [...buttons.children].forEach((group, i) => {
     const axis = plot._fullLayout[`yaxis${i + 2}`];
     group.classList.toggle("show", y >= axis._offset && y <= axis._offset + axis._length);
@@ -322,6 +423,7 @@ document.addEventListener("mousemove", (event) => {
 });
 document.documentElement.addEventListener("mouseleave", () => {
   for (const group of buttons.children) group.classList.remove("show");
+  mouseTime.style.display = "none";
 });
 
 

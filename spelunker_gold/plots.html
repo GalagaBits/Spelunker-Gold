@@ -14,6 +14,9 @@
     #marker { position: absolute; width: 1px; pointer-events: none; display: none; }
     /* The value of every series in the current frame, below its name */
     .value { position: absolute; left: 8px; font: 12px system-ui, sans-serif; pointer-events: none; }
+    /* The real time at the mouse, on the time axis. Only used when several visits are open. */
+    #mouseTime { position: absolute; display: none; transform: translateX(-50%); padding: 1px 5px; border-radius: 3px;
+                 font: 12px system-ui, sans-serif; background: #444444; color: #ffffff; pointer-events: none; }
     /* The plus and minus buttons of one plot. They only show while the mouse is over that plot. */
     .buttons { position: absolute; right: 16px; display: none; gap: 4px; }
     .buttons.show { display: flex; }
@@ -30,6 +33,7 @@
     <div id="marker"></div>
     <div id="values"></div>
     <div id="buttons"></div>
+    <div id="mouseTime"></div>
   </div>
   <script src="plots.js"></script>
 </body>

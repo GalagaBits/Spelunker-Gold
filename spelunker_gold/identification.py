@@ -75,10 +75,11 @@ def list_guide_stars(program, token=None):
     """List every guide star that a program really used, in order of time: star, ra, dec and visits."""
     rows = downloads.ask_mast(program, token, "FGS_FINEGUIDE", "gdstarid,gs_ra,gs_dec,observtn,visit,gsstrttm_mjd")
     table = pd.DataFrame(rows).dropna(subset=["gs_ra", "gs_dec"]).sort_values("gsstrttm_mjd")
-    table["visits"] = table["observtn"].astype(str) + "." + table["visit"].astype(str)
+    table["visits"] = list(zip(table["observtn"], table["visit"]))
     stars = table.groupby("gdstarid", sort=False)
     return pd.DataFrame({"ra": stars["gs_ra"].first(), "dec": stars["gs_dec"].first(),
-                         "visits": stars["visits"].agg(lambda visits: ", ".join(dict.fromkeys(visits)))}).reset_index()
+                         "visits": stars["visits"].agg(lambda visits: downloads.readable(sorted(set(visits)), "\n"))
+                         }).reset_index()
 
 
 # ---------- The coordinates of the picture ----------
@@ -376,16 +377,16 @@ def merge_program(program, images, guide_stars):
     fields, left_over, uncertain = [], guide_stars, []
     for (plane, table), pictures in zip(groups, placed):
         near = distance(left_over["ra"], left_over["dec"], *plane.wcs.crval) < NEARBY
-        visits = list(table["observation"].astype(str) + "." + table["visit"].astype(str))
+        visits = list(zip(table["observation"], table["visit"]))
         picture, borders = merge(pictures)
         fields.append({"plane": plane, "sizes": smaller_copies(picture), "edges": borders, "guide_stars": left_over[near],
-                       "title": f"Images of visit {', '.join(visits)}"})
+                       "title": f"Images of {downloads.readable(visits)}"})
         left_over = left_over[~near]
         uncertain += [visit for visit, picture in zip(visits, pictures) if picture[3] < FEWEST_MATCHES]
 
     title = f"Identification images of program {program}, with its guide stars in the order they were first used."
     if uncertain:
-        title += f" Placed only approximately, because it has too few stars: image of visit {', '.join(uncertain)}."
+        title += f" Placed only approximately, because it has too few stars: image of {downloads.readable(uncertain)}."
     if moved:
         title += (f" Drawn at the bright star that Webb tracked, because the listed place is a faint star next to it: "
                   f"{', '.join(moved)}.")
