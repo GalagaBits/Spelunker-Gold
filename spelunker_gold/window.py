@@ -230,22 +230,11 @@ class Window(QMainWindow):
                 ("Next frame", lambda: self.step(1), "Right"),
                 ("Previous frame", lambda: self.step(-1), "Left"),
             ],
-            "Fit": [
-                ("Quick fit", self.quick_fit, None),
-                ("Optimized photometry…", self.optimize, None),
-                ("Normalized flux", self.normalize, None),
-            ],
             "Plot": [
                 ("Binned flux…", self.plot_binned, None),
                 ("Periodogram", self.plot_periodogram, None),
-                ("Sky map of the guide stars", self.plot_sky, None),
                 ("Identification images", self.plot_identification, None),
-                ("Guide star changes", lambda: self.plot_changes("GUIDESTAR"), None),
                 ("File changes", lambda: self.plot_changes("FILENAME"), None),
-            ],
-            "Export": [
-                ("Animation of the star…", lambda: self.export_animation(False), None),
-                ("Animation of the star and flux…", lambda: self.export_animation(True), None),
             ],
             "Info": [
                 ("Guide stars", self.show_guide_stars, None),
