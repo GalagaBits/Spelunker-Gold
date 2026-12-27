@@ -31,7 +31,7 @@ class Stopped(Exception):
 
 
 def login(token):
-    """The extra line in a request that shows MAST your token. Only private data needs one."""
+    """The extra line in a request that shows MAST your token. For images, only private programs need one."""
     return {"Authorization": f"token {token}"} if token else {}
 
 

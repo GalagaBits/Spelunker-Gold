@@ -56,7 +56,6 @@ SPEEDS = {"¼×": 0.25, "1×": 1, "4×": 4, "16×": 16, "60×": 60}  # 1× is re
 class Window(QMainWindow):
     def __init__(self, token=None):
         super().__init__()
-        self.token = token
         self.program = None        # the program ID
         self.only_observation = None  # if only one observation was opened
         self.files = None          # the table with all files of the program
@@ -74,6 +73,7 @@ class Window(QMainWindow):
         self.setWindowTitle("Spelunker Gold")
         self.resize(1400, 950)
         self.make_plots_and_column()
+        self.token_box.setText(token or "")
         self.make_menus()
         self.make_status_bar()
 
@@ -86,6 +86,11 @@ class Window(QMainWindow):
         dark = QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
         self.star.setBackground("#000000" if dark else "#ffffff")
         self.plots.page().setBackgroundColor("#000000" if dark else "#ffffff")
+
+    @property
+    def token(self):
+        """What is in the token box, or None if it is empty."""
+        return self.token_box.text().strip() or None
 
     # ---------- Building the window ----------
 
@@ -103,6 +108,10 @@ class Window(QMainWindow):
         self.program_box.returnPressed.connect(self.on_program_entered)
         open_button = QPushButton("Open", clicked=self.on_program_entered)
         layout.addLayout(side_by_side(self.program_box, open_button))
+        # The token is shown as dots, and it is never saved.
+        self.token_box = QLineEdit(placeholderText="MAST token, required for telemetry",
+                                   echoMode=QLineEdit.EchoMode.Password)
+        layout.addWidget(self.token_box)
         self.observation_menu, self.visit_menu = QComboBox(), QComboBox()
         self.observation_menu.activated.connect(self.on_observation_chosen)
         self.visit_menu.activated.connect(self.open_visit)
@@ -185,13 +194,17 @@ class Window(QMainWindow):
         choices = [group.child(i) for i in range(group.childCount())]
         return [c.data(0, Qt.ItemDataRole.UserRole) for c in choices if c.checkState(0) == Qt.CheckState.Checked]
 
+    def untick(self, group, name):
+        for i in range(group.childCount()):
+            if group.child(i).data(0, Qt.ItemDataRole.UserRole) == name:
+                group.child(i).setCheckState(0, Qt.CheckState.Unchecked)
+
     def make_menus(self):
         """All menus. Every line is: the text, what it does, and a keyboard shortcut if it has one."""
         menus = {
             "File": [
                 ("Open program…", self.ask_program, QKeySequence.StandardKey.Open),
                 ("Open downloaded program…", self.ask_downloaded, None),
-                ("MAST token for private programs…", self.ask_token, None),
                 None,
                 ("Save time and flux as text", self.save_text, None),
                 ("Show the output folder", self.show_outputs, None),
@@ -440,6 +453,11 @@ class Window(QMainWindow):
 
     def load_telemetry(self, code):
         visit, token = self.visit, self.token
+        if not telemetry.is_token(token):
+            self.untick(self.from_telescope, code)
+            self.statusBar().showMessage(telemetry.NEEDS_TOKEN, 10000)
+            self.token_box.setFocus()
+            return
         self.statusBar().showMessage(f"Downloading telemetry: {telemetry.name_of(code)}")
 
         def done(table):
@@ -759,12 +777,6 @@ class Window(QMainWindow):
                                         [str(program) for program in programs], editable=False)
         if ok:
             self.open_program(int(text))
-
-    def ask_token(self):
-        text, ok = QInputDialog.getText(self, "MAST token", "Your token is kept only until you close the app:",
-                                        QLineEdit.EchoMode.Password)
-        if ok:
-            self.token = text.strip() or None
 
     def show_outputs(self):
         downloads.OUTPUTS.mkdir(exist_ok=True)

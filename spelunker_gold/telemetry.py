@@ -1,6 +1,8 @@
 """Downloads telemetry: what the telescope measured itself, such as temperatures.
 
-MAST gives this to everyone, without a token. Every series that you tick is saved in
+This needs a MAST token, like mnemonics() in Spelunker. MAST's rules ask for one:
+https://outerspace.stsci.edu/spaces/MASTDOCS/pages/113771434/Using+MAST+APIs
+You can create a token at https://auth.mast.stsci.edu. Every series that you tick is saved in
 
     spelunker_outputs/telemetry/<program>/<program>_obs1_visit2_<code>.csv
 """
@@ -38,15 +40,25 @@ EVENTS = {
 ZERO_WHEN_NOT_GUIDING = {"SA_ZFGINSTCT", "SA_ZFGGSPOSX", "SA_ZFGGSPOSY", "SA_ZFGPSFX", "SA_ZFGPSFY"}
 
 
+NEEDS_TOKEN = "Telemetry needs a MAST token of 32 letters and numbers. Enter it under the program ID."
+
+
+def is_token(text):
+    """Does this look like a MAST token? Only MAST can know if it is still valid."""
+    return bool(text) and len(text) == 32 and text.isalnum()
+
+
 def name_of(code):
     return LINES[code] if code in LINES else EVENTS[code][0]
 
 
-def fetch(code, visit, token=None):
+def fetch(code, visit, token):
     """One telemetry series during a visit, plus a minute before and after.
 
     Returns a table with the columns time (MJD) and value.
     """
+    if not is_token(token):
+        raise PermissionError(NEEDS_TOKEN)
     path = OUTPUTS / "telemetry" / str(visit.program) / f"{visit.name}_{code}.csv"
     if not path.exists():
         # MAST wants dates like 20230503T205444.

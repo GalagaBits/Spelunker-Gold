@@ -15,7 +15,7 @@ def main():
     parser.add_argument("--visit", type=int, help="start with this visit")
     parser.add_argument("--folder", default=".", help="where to keep spelunker_outputs (default: this folder)")
     parser.add_argument("--token", default=os.environ.get("MAST_API_TOKEN"),
-                        help="your MAST token. Only private programs need one.")
+                        help="your MAST token, for telemetry and private programs")
     options = parser.parse_args()
     os.chdir(options.folder)
 

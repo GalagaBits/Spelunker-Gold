@@ -63,7 +63,10 @@ The menus **Fit**, **Plot**, **Export** and **Info** hold the original Spelunker
 - **X and Y width can swap** from one frame to the next, because the fit can swap its two sides.
   The larger and smaller width don't have that problem, and theta is the angle of the larger one.
 - **The plots show the middle 99% of the values**, so the most extreme ones can be outside the picture.
-- **Private programs** need a MAST token: use `--token`, the File menu, or set `MAST_API_TOKEN`.
+- **Telemetry and private programs need a MAST token.** Enter it in the box under the program ID, or
+  set `MAST_API_TOKEN` before you start the app. The app never saves it. You can create one at
+  [auth.mast.stsci.edu](https://auth.mast.stsci.edu). It expires after 10 days without use, or 60
+  days after you create it.
 
 ## Code
 
