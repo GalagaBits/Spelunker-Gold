@@ -45,6 +45,10 @@ start the app, or in the folder that you give with `--folder`.
 All times are Modified Julian Dates (MJD, in UTC). Above the plots are rows with events: where files
 start, jitter alarms, anomalies, and the telemetry events that you tick.
 
+Telemetry has four series called **Pointing + roll** (`SA_ZATTEST1` to `SA_ZATTEST4`). Together they
+say where the telescope points and how it is rolled, as a quaternion. One of them alone doesn't say
+anything about the direction.
+
 The menus **Fit**, **Plot**, **Export** and **Info** hold the original Spelunker's functions.
 
 ## Files

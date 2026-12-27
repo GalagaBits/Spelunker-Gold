@@ -67,12 +67,20 @@ def pack(numbers):
     return {"dtype": "f8", "bdata": base64.b64encode(np.asarray(numbers, "<f8").tobytes()).decode()}
 
 
+def digits_needed(values, height):
+    """How many digits to write, so that a thousandth of the plot's height is still visible."""
+    low, high = height
+    largest = np.nanmax(np.abs(values)) if np.isfinite(values).any() else 0
+    return max(6, int(np.ceil(np.log10(largest / (high - low)))) + 3) if largest else 6
+
+
 class Series:
     """One line to draw, with all its frames."""
 
     def __init__(self, name, color, time, values, file_number):
         self.name, self.color, self.time, self.values = name, color, time, values
         self.file_number = file_number
+        self.height, self.digits = None, 6  # show_series fills these in
 
     def part(self, start, end):
         """The points to draw between two times."""
@@ -94,7 +102,7 @@ class Series:
         """The value in the current frame, as text."""
         i = int(np.clip(np.searchsorted(self.time, time - 0.001 * SECOND), 0, len(self.time) - 1))
         near = abs(self.time[i] - time) < 60 * SECOND and np.isfinite(self.values[i])
-        return f"{self.values[i]:.6g}" if near else "–"
+        return f"{self.values[i]:.{self.digits}g}" if near else "–"
 
 
 class Bridge(QObject):
@@ -129,7 +137,7 @@ class TimePlots(QWebEngineView):
         super().__init__()
         self.series, self.whole, self.now = [], (0, 1), None
         self.now_visible = (0, 1)  # the start and end of the visible part
-        self.heights = {}          # the usual range of every series, because finding it takes time
+        self.heights = {}          # the usual range and digits of every series, because finding them takes time
         self.ready, self.waiting = False, []
 
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
@@ -176,11 +184,13 @@ class TimePlots(QWebEngineView):
         self.series = [Series(*one) for one in series]
         for one in self.series:
             if one.name not in self.heights:
-                self.heights[one.name] = usual_range(one.values)
+                height = usual_range(one.values)
+                self.heights[one.name] = height, digits_needed(one.values, height)
+            one.height, one.digits = self.heights[one.name]
 
         spans = lambda pairs: [[float(start), float(end)] for start, end in pairs]
         self.call("drawPlots", {
-            "series": [{"name": one.name, "color": one.color, "height": self.heights[one.name]}
+            "series": [{"name": one.name, "color": one.color, "height": one.height, "digits": one.digits}
                        for one in self.series],
             "rows": [{"name": name, "color": color, "spans": spans(pairs)} for name, color, pairs in rows],
             "bands": [{"color": color, "opacity": opacity, "spans": spans(pairs)}

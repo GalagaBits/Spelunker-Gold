@@ -166,7 +166,7 @@ function draw() {
       yaxis: `y${i + 2}`,
       mode: "lines",
       line: { color: one.color, width: 1 },
-      hovertemplate: "%{y:.6~g}<extra></extra>",
+      hovertemplate: `%{y:.${one.digits}~g}<extra></extra>`,
     });
 
     const value = document.createElement("div");

@@ -18,6 +18,13 @@ ADDRESS = "https://mast.stsci.edu/jwst/api/v0.1/Download/file"
 
 # The telescope's code for each series -> its name here. These are drawn as lines.
 LINES = {
+    # Where the telescope points and how it is rolled: one direction in space, written as four
+    # numbers (a quaternion). The first three are the axis of the turn, and the fourth is the
+    # amount. One number alone doesn't mean anything, so use the four together.
+    "SA_ZATTEST1": "Pointing + roll 1",
+    "SA_ZATTEST2": "Pointing + roll 2",
+    "SA_ZATTEST3": "Pointing + roll 3",
+    "SA_ZATTEST4": "Pointing + roll 4",
     "SA_ZFGINSTCT": "Onboard counts",
     "SA_ZFGGSPOSX": "Onboard X position",
     "SA_ZFGGSPOSY": "Onboard Y position",
