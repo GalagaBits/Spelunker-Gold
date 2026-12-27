@@ -20,7 +20,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QPixma
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
     QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar,
-    QPushButton, QSlider, QSpinBox, QTableWidget, QTableWidgetItem, QTreeWidget,
+    QPushButton, QRadioButton, QSlider, QSpinBox, QTableWidget, QTableWidgetItem, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -116,6 +116,13 @@ class Window(QMainWindow):
         self.observation_menu.activated.connect(self.on_observation_chosen)
         self.visit_menu.activated.connect(self.open_visit)
         layout.addLayout(side_by_side(QLabel("Observation"), self.observation_menu, QLabel("Visit"), self.visit_menu))
+
+        # A plot for every line, or all lines in one plot
+        stacked, self.combined = QRadioButton("Stacked", checked=True), QRadioButton("Combined")
+        self.combined.setToolTip("All lines in one plot. Each one shows how far it is from its own median, "
+                                 "in σ: how much it usually varies.")
+        self.combined.toggled.connect(self.draw)
+        layout.addLayout(side_by_side(QLabel("Plots"), stacked, self.combined))
 
         # What to show
         self.show_list = QTreeWidget(headerHidden=True)
@@ -441,7 +448,8 @@ class Window(QMainWindow):
                                telemetry.segments(when)))
 
         dark = QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
-        self.plots.show_series(series, rows, bands, (visit.time[0], visit.time[-1]), dark, keep_zoom)
+        self.plots.show_series(series, rows, bands, (visit.time[0], visit.time[-1]), dark,
+                               self.combined.isChecked(), keep_zoom)
 
     def on_ticked(self, choice, _):
         code = choice.data(0, Qt.ItemDataRole.UserRole)

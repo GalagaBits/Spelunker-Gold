@@ -35,6 +35,8 @@ start the app, or in the folder that you give with `--folder`.
 | Zoom in | Drag over a plot, sideways for time or in a box for both |
 | Move in time | Choose **Pan** in the toolbar at the top right, then drag |
 | See the whole visit | Double-click, press Home, or use the house in the toolbar |
+| Zoom in on the values of one plot | Move the mouse over it and click **+** or **−** at its top right |
+| Put all lines in one plot | Choose **Combined** above the list |
 | Choose a frame | Click a plot. The picture of the star changes with it. |
 | Play or pause | Space |
 | One frame back or on | Left and right arrow keys |
@@ -48,6 +50,14 @@ start, jitter alarms, anomalies, and the telemetry events that you tick.
 Telemetry has four series called **Pointing + roll** (`SA_ZATTEST1` to `SA_ZATTEST4`). Together they
 say where the telescope points and how it is rolled, as a quaternion. One of them alone doesn't say
 anything about the direction.
+
+**FSM** is the fine steering mirror, the small mirror that keeps the star steady. **FSM X** and **FSM Y**
+are where it is, as the angle of the mirror in radians. The two **command** series are where it was told
+to go, as an angle on the sky in arcseconds. So their numbers can't be compared directly. **Aft optics**
+is the temperature of the part that holds this mirror and the telescope's third mirror.
+
+In the **Combined** plot, every line shows how far it is from its own median, in σ: how much it usually
+varies. That way, series with different units fit in one plot. The names still show the real values.
 
 The menus **Fit**, **Plot**, **Export** and **Info** hold the original Spelunker's functions.
 

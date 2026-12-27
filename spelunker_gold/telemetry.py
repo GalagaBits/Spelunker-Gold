@@ -25,6 +25,13 @@ LINES = {
     "SA_ZATTEST2": "Pointing + roll 2",
     "SA_ZATTEST3": "Pointing + roll 3",
     "SA_ZATTEST4": "Pointing + roll 4",
+    # The fine steering mirror (FSM), the small mirror that keeps the star steady. First where it
+    # is, as the angle of the mirror, and then where it was told to go, as an angle on the sky.
+    "SO_ZFXPOSNS": "FSM X (rad)",
+    "SO_ZFYPOSNS": "FSM Y (rad)",
+    "SA_ZADUCMDX": "FSM X command (″)",
+    "SA_ZADUCMDY": "FSM Y command (″)",
+    "SO_ZAOSTMPS": "Aft optics (K)",  # the part that holds the third mirror and the FSM
     "SA_ZFGINSTCT": "Onboard counts",
     "SA_ZFGGSPOSX": "Onboard X position",
     "SA_ZFGGSPOSY": "Onboard Y position",
@@ -93,7 +100,7 @@ def segments(time):
     if len(time) < 2:
         return np.zeros(len(time), np.int32)
     step = np.diff(time)
-    return np.r_[0, np.cumsum(step > 5 * np.median(step) + 1)].astype(np.int32)
+    return np.r_[0, np.cumsum(step > 5 * np.median(step) + SECOND)].astype(np.int32)
 
 
 def to_spans(code, table):

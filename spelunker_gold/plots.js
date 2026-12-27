@@ -13,15 +13,23 @@ const ROW_HEIGHT = 17;      // a row with events
 const LEFT = 185;           // room for the names and the numbers
 const TOP = 30;             // room for Plotly's buttons
 const BOTTOM = 50;          // room for the time axis
+const NAME_HEIGHT = 34;     // a name with its value, in the combined plot
+
+// The combined plot shows every line as its distance from its own median, in σ (how much it
+// usually varies). It starts with this height. Any more, and a lost star would flatten all lines.
+const MOST_SIGMAS = 10;
+const STEP = 1.5;           // how much one click on plus or minus zooms
 
 const plot = document.getElementById("plot");
 const marker = document.getElementById("marker");
 const values = document.getElementById("values");
+const buttons = document.getElementById("buttons");
 
 let bridge = null;    // the functions in Python that we can call
 let plots = null;     // what to draw, from plots.py
 let part = null;      // the points of the visible part, from plots.py
 let now = null;       // the time of the current frame
+let heights = new Map();  // the height scales that the user chose: name of the plot -> [low, high]
 let connected = false;  // do we listen to the plot yet?
 
 new QWebChannel(qt.webChannelTransport, (channel) => { bridge = channel.objects.bridge; });
@@ -78,8 +86,50 @@ function makeRow({ name, color, spans }, height) {
 }
 
 
+// Makes the plus and minus buttons of one plot.
+function makeButtons(number, top) {
+  const group = document.createElement("div");
+  group.className = "buttons";
+  group.style.top = `${top + 3}px`;
+  for (const [text, title, size] of [["+", "Zoom in on this plot", 1 / STEP], ["−", "Zoom out", STEP]]) {
+    const button = document.createElement("button");
+    button.textContent = text;
+    button.title = title;
+    button.onclick = () => zoomHeight(number, size);
+    // Don't select the button, or the space bar would press it instead of playing.
+    button.onmousedown = (event) => event.preventDefault();
+    group.append(button);
+  }
+  return group;
+}
+
+
+// Makes the height scale of one plot larger or smaller. The middle of the visible data stays
+// where it is on the screen, so that the line can't disappear.
+function zoomHeight(number, size) {
+  const axis = `yaxis${number + 2}`;
+  const [low, high] = plot._fullLayout[axis].range;
+  const centre = part.lines[number].centre;
+  Plotly.relayout(plot, { [`${axis}.range`]: [centre + (low - centre) * size, centre + (high - centre) * size] });
+}
+
+
+// The name under which we remember the height scale of a plot.
+function heightName(number) {
+  return plots.combined ? "combined" : plots.series[number].name;
+}
+
+
+// The height scale that a plot has before the user changes it.
+function usualHeight(number) {
+  if (plots.combined) return [-MOST_SIGMAS, MOST_SIGMAS];
+  return [...plots.series[number].height];  // a copy, because Plotly changes it when the user zooms
+}
+
+
 // Makes all plots.
 function drawPlots(newPlots, newPart) {
+  if (plots === null || plots.visit !== newPlots.visit) heights.clear();
   plots = newPlots;
   part = newPart;
   draw();
@@ -88,16 +138,20 @@ function drawPlots(newPlots, newPart) {
 
 function draw() {
   if (plots === null) return;
-  const { series, rows, bands, dark, visit } = plots;
+  const { series, rows, bands, dark, visit, combined } = plots;
   const text = dark ? "#efefef" : "#191919";
   const background = dark ? "#000000" : "#ffffff";
   const lines = dark ? "#262626" : "#e6e6e6";
 
   // Use the whole window. If there are too many plots for that, the page scrolls.
   const rowsHeight = ROW_HEIGHT * rows.length + 6;
-  const height = Math.max(window.innerHeight, TOP + BOTTOM + rowsHeight + PANEL_HEIGHT * series.length);
+  const least = combined ? Math.max(300, NAME_HEIGHT * series.length) : PANEL_HEIGHT * series.length;
+  const height = Math.max(window.innerHeight, TOP + BOTTOM + rowsHeight + least);
+  // Show the scrollbar only if it is needed. This comes first, because it changes the width.
+  document.documentElement.style.overflowY = height > window.innerHeight ? "scroll" : "hidden";
   const inside = height - TOP - BOTTOM;
-  const panelHeight = (inside - rowsHeight) / series.length;
+  const panels = combined ? Math.min(1, series.length) : series.length;  // how many plots
+  const panelHeight = (inside - rowsHeight) / panels;
 
   const traces = rows.map((row, i) => makeRow(row, rows.length - i - 0.5));
   const layout = {
@@ -112,7 +166,7 @@ function draw() {
     hovermode: "x",
     hoverdistance: -1,  // react to the mouse everywhere, also far from a point
     dragmode: "zoom",
-    uirevision: visit,  // while this stays the same, Plotly keeps the user's height scales
+    uirevision: visit,  // while this stays the same, Plotly keeps the chosen tool, such as Pan
     shapes: bands.filter((band) => band.spans.length > 0)
       .map((band) => makeBand(band, 1 - rowsHeight / inside)),
     annotations: [],
@@ -141,18 +195,26 @@ function draw() {
   };
 
   values.replaceChildren();  // remove the old ones
-  series.forEach((one, i) => {
+  buttons.replaceChildren();
+  for (let i = 0; i < panels; i++) {
     // Plotly calls the axes y, y2, y3... y is for the event rows, so the plots start at y2.
     const top = 1 - (rowsHeight + i * panelHeight) / inside;
     layout[`yaxis${i + 2}`] = {
       domain: [top - (panelHeight - 6) / inside, top],  // 6 pixels between the plots
-      range: [...one.height],  // a copy, because Plotly changes it when the user zooms
-      uirevision: `${visit} ${one.name}`,
+      range: [...(heights.get(heightName(i)) ?? usualHeight(i))],
+      uirevision: Math.random(),  // we remember the height scales ourselves, in "heights"
       gridcolor: lines,
       zeroline: false,
-      nticks: 4,
+      nticks: combined ? 10 : 4,
+      ticksuffix: combined ? "σ" : "",
       exponentformat: "none",
     };
+    if (!combined) buttons.append(makeButtons(i, TOP + rowsHeight + i * panelHeight));
+  }
+
+  series.forEach((one, i) => {
+    // Where the name goes: at its own plot, or below the previous name
+    const top = 1 - (rowsHeight + i * (combined ? NAME_HEIGHT : panelHeight)) / inside;
     layout.annotations.push({
       text: `<b>${one.name}</b>`,
       font: { color: one.color },
@@ -163,10 +225,10 @@ function draw() {
     traces.push({
       ...part.lines[i],
       name: one.name,
-      yaxis: `y${i + 2}`,
+      yaxis: combined ? "y2" : `y${i + 2}`,
       mode: "lines",
       line: { color: one.color, width: 1 },
-      hovertemplate: `%{y:.${one.digits}~g}<extra></extra>`,
+      hovertemplate: combined ? `${one.name}: %{y:.2f}<extra></extra>` : `%{y:.${one.digits}~g}<extra></extra>`,
     });
 
     const value = document.createElement("div");
@@ -176,6 +238,8 @@ function draw() {
     values.append(value);
   });
 
+  document.body.className = dark ? "dark" : "";
+  document.documentElement.style.colorScheme = dark ? "dark" : "light";  // the color of the scrollbar
   marker.style.background = text;
   marker.style.top = `${TOP + rowsHeight}px`;
   marker.style.height = `${inside - rowsHeight}px`;
@@ -193,7 +257,9 @@ function showPart(newPart, reset) {
   if (plots === null) return;
   const change = { "xaxis.range": part.zoom };
   if (reset) {
-    plots.series.forEach((one, i) => { change[`yaxis${i + 2}.range`] = [...one.height]; });
+    heights.clear();
+    const panels = plots.combined ? Math.min(1, plots.series.length) : plots.series.length;
+    for (let i = 0; i < panels; i++) change[`yaxis${i + 2}.range`] = usualHeight(i);
   }
   // The event rows are drawn first, so the numbers of our lines start after them.
   const numbers = part.lines.map((_, i) => plots.rows.length + i);
@@ -228,6 +294,11 @@ function listen() {
   plot.on("plotly_relayout", (change) => {
     const start = change["xaxis.range[0]"];
     if (start !== undefined) bridge.on_zoom(start, change["xaxis.range[1]"]);
+    // Remember the height scales that changed. Their names look like yaxis3.range[0].
+    for (const name of Object.keys(change)) {
+      const axis = name.match(/^yaxis(\d+)\.range/);
+      if (axis) heights.set(heightName(axis[1] - 2), [...plot._fullLayout[`yaxis${axis[1]}`].range]);
+    }
   });
   plot.on("plotly_doubleclick", () => bridge.on_whole());
   plot.on("plotly_click", ({ event }) => {
@@ -239,6 +310,19 @@ function listen() {
   plot.on("plotly_relayouting", placeMarker);
   plot.on("plotly_afterplot", placeMarker);
 }
+
+
+// Shows the buttons of the plot that the mouse is over, and hides the others.
+document.addEventListener("mousemove", (event) => {
+  const y = event.clientY - plot.getBoundingClientRect().top;
+  [...buttons.children].forEach((group, i) => {
+    const axis = plot._fullLayout[`yaxis${i + 2}`];
+    group.classList.toggle("show", y >= axis._offset && y <= axis._offset + axis._length);
+  });
+});
+document.documentElement.addEventListener("mouseleave", () => {
+  for (const group of buttons.children) group.classList.remove("show");
+});
 
 
 window.addEventListener("resize", draw);

@@ -14,6 +14,14 @@
     #marker { position: absolute; width: 1px; pointer-events: none; display: none; }
     /* The value of every series in the current frame, below its name */
     .value { position: absolute; left: 8px; font: 12px system-ui, sans-serif; pointer-events: none; }
+    /* The plus and minus buttons of one plot. They only show while the mouse is over that plot. */
+    .buttons { position: absolute; right: 16px; display: none; gap: 4px; }
+    .buttons.show { display: flex; }
+    .buttons button { width: 22px; height: 22px; padding: 0; border: 1px solid #8888; border-radius: 5px;
+                      font: 16px/1 system-ui, sans-serif; background: #e9e9e9; color: #191919; cursor: pointer; }
+    .buttons button:hover { background: #ffffff; }
+    .dark .buttons button { background: #333333; color: #efefef; }
+    .dark .buttons button:hover { background: #555555; }
   </style>
 </head>
 <body>
@@ -21,6 +29,7 @@
     <div id="plot"></div>
     <div id="marker"></div>
     <div id="values"></div>
+    <div id="buttons"></div>
   </div>
   <script src="plots.js"></script>
 </body>

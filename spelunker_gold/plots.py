@@ -53,25 +53,30 @@ def thin_out(values, file_number, first, end, group_size):
     return chosen[:count]
 
 
-def usual_range(values):
-    """The lowest and highest value to show: the middle 99%, so that one bad fit can't flatten
-    the plot, and a little extra space."""
+def summarize(values):
+    """What we need to know to draw a series:
+
+    height  the lowest and highest value to show: the middle 99%, so that one bad fit can't
+            flatten the plot, and a little extra space
+    digits  how many digits to write, so that a thousandth of that height is still visible
+    middle  the median
+    spread  how much the values usually vary. For ordinary noise, it equals the standard deviation.
+    """
     good = values[np.isfinite(values)]
-    low, high = np.quantile(good, [0.005, 0.995]) if len(good) else (0, 1)
+    if len(good) == 0:
+        return {"height": [0, 1], "digits": 6, "middle": 0, "spread": 1}
+    low, quarter, middle, three_quarters, high = np.quantile(good, [0.005, 0.25, 0.5, 0.75, 0.995])
     space = 0.1 * (high - low) or 1
-    return [float(low - space), float(high + space)]
+    height = [float(low - space), float(high + space)]
+    largest = np.abs(good).max()
+    digits = int(np.ceil(np.log10(largest / (height[1] - height[0])))) + 3 if largest else 6
+    return {"height": height, "digits": max(6, digits), "middle": float(middle),
+            "spread": float(three_quarters - quarter) / 1.349 or 1}
 
 
 def pack(numbers):
     """Pack numbers as text in the way that Plotly can read. Much faster than writing them out."""
     return {"dtype": "f8", "bdata": base64.b64encode(np.asarray(numbers, "<f8").tobytes()).decode()}
-
-
-def digits_needed(values, height):
-    """How many digits to write, so that a thousandth of the plot's height is still visible."""
-    low, high = height
-    largest = np.nanmax(np.abs(values)) if np.isfinite(values).any() else 0
-    return max(6, int(np.ceil(np.log10(largest / (high - low)))) + 3) if largest else 6
 
 
 class Series:
@@ -80,29 +85,36 @@ class Series:
     def __init__(self, name, color, time, values, file_number):
         self.name, self.color, self.time, self.values = name, color, time, values
         self.file_number = file_number
-        self.height, self.digits = None, 6  # show_series fills these in
+        self.about = None  # what summarize() found. show_series fills this in.
 
-    def part(self, start, end):
-        """The points to draw between two times."""
+    def part(self, start, end, combined):
+        """The points to draw between two times. "centre" is what the plus and minus buttons
+        zoom in on: the middle of what is visible."""
         # Also take half a screen on both sides, so there is something to see while moving.
         extra = (end - start) / 2
         first = max(np.searchsorted(self.time, start - extra) - 1, 0)
         last = min(np.searchsorted(self.time, end + extra) + 1, len(self.time))
         if last <= first:
-            return {"x": pack([]), "y": pack([])}
+            return {"x": pack([]), "y": pack([]), "centre": self.about["middle"]}
         size = int(np.ceil((last - first) / GROUPS))
         chosen = thin_out(self.values, self.file_number, first, last, size)
 
+        time, values = self.time[chosen], self.values[chosen]
+        visible = values[(time >= start) & (time <= end) & np.isfinite(values)]
+        centre = float(np.median(visible)) if len(visible) else self.about["middle"]
+        if combined:  # so that series with different units fit on one axis
+            values = (values - self.about["middle"]) / self.about["spread"]
+
         # An empty point ends the line, so that it doesn't bridge the gap to the next file.
         new_file = np.flatnonzero(np.diff(self.file_number[chosen])) + 1
-        return {"x": pack(np.insert(self.time[chosen], new_file, np.nan)),
-                "y": pack(np.insert(self.values[chosen], new_file, np.nan))}
+        return {"x": pack(np.insert(time, new_file, np.nan)),
+                "y": pack(np.insert(values, new_file, np.nan)), "centre": centre}
 
     def value_at(self, time):
         """The value in the current frame, as text."""
         i = int(np.clip(np.searchsorted(self.time, time - 0.001 * SECOND), 0, len(self.time) - 1))
         near = abs(self.time[i] - time) < 60 * SECOND and np.isfinite(self.values[i])
-        return f"{self.values[i]:.{self.digits}g}" if near else "–"
+        return f"{self.values[i]:.{self.about['digits']}g}" if near else "–"
 
 
 class Bridge(QObject):
@@ -137,7 +149,8 @@ class TimePlots(QWebEngineView):
         super().__init__()
         self.series, self.whole, self.now = [], (0, 1), None
         self.now_visible = (0, 1)  # the start and end of the visible part
-        self.heights = {}          # the usual range and digits of every series, because finding them takes time
+        self.known = {}            # what summarize() found for every series, because it takes time
+        self.combined = False      # all lines in one plot?
         self.ready, self.waiting = False, []
 
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
@@ -170,33 +183,35 @@ class TimePlots(QWebEngineView):
         else:
             self.waiting.append(text)
 
-    def show_series(self, series, rows, bands, whole, dark, keep_zoom):
+    def show_series(self, series, rows, bands, whole, dark, combined, keep_zoom):
         """Make all plots.
 
         series  a list of (name, color, time, values, file number)
         rows    the event rows at the top: a list of (name, color, spans)
         bands   what to mark in every plot: a list of (color, opacity, spans)
         whole   the start and end of the visit
+        combined  True: all lines in one plot. False: a plot for every line.
         """
         if not keep_zoom:  # this is a new visit
-            self.heights, self.now_visible = {}, whole
-        self.whole = whole
+            self.known, self.now_visible = {}, whole
+        self.whole, self.combined = whole, combined
         self.series = [Series(*one) for one in series]
         for one in self.series:
-            if one.name not in self.heights:
-                height = usual_range(one.values)
-                self.heights[one.name] = height, digits_needed(one.values, height)
-            one.height, one.digits = self.heights[one.name]
+            if one.name not in self.known:
+                self.known[one.name] = summarize(one.values)
+            one.about = self.known[one.name]
 
         spans = lambda pairs: [[float(start), float(end)] for start, end in pairs]
         self.call("drawPlots", {
-            "series": [{"name": one.name, "color": one.color, "height": one.height, "digits": one.digits}
+            "series": [{"name": one.name, "color": one.color, "height": one.about["height"],
+                        "digits": one.about["digits"]}
                        for one in self.series],
             "rows": [{"name": name, "color": color, "spans": spans(pairs)} for name, color, pairs in rows],
             "bands": [{"color": color, "opacity": opacity, "spans": spans(pairs)}
                       for color, opacity, pairs in bands],
             "visit": f"{whole[0]}",  # when this changes, Plotly forgets the user's zoom
             "dark": dark,
+            "combined": combined,
         }, self.part())
         if self.now is not None:
             self.move_marker(self.now)
@@ -204,7 +219,7 @@ class TimePlots(QWebEngineView):
     def part(self):
         """Everything that is needed to draw the visible part."""
         start, end = (float(time) for time in self.now_visible)
-        return {"zoom": [start, end], "lines": [one.part(start, end) for one in self.series]}
+        return {"zoom": [start, end], "lines": [one.part(start, end, self.combined) for one in self.series]}
 
     def zoom(self):
         return self.now_visible
