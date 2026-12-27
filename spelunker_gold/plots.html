@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<!-- The page with the plots. plots.py loads it, and plots.js fills it. -->
+<html>
+<head>
+  <meta charset="utf-8">
+  <!-- Lets JavaScript call Python -->
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+  <!-- Plotly itself. plots.py puts in the address on this computer. -->
+  <script src="PLOTLY"></script>
+  <style>
+    body { margin: 0; overflow-x: hidden; }
+    #all { position: relative; }  /* the things below are placed relative to this */
+    /* The line that shows the current frame. The mouse goes right through it. */
+    #marker { position: absolute; width: 1px; pointer-events: none; display: none; }
+    /* The value of every series in the current frame, below its name */
+    .value { position: absolute; left: 8px; font: 12px system-ui, sans-serif; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <div id="all">
+    <div id="plot"></div>
+    <div id="marker"></div>
+    <div id="values"></div>
+  </div>
+  <script src="plots.js"></script>
+</body>
+</html>

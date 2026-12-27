@@ -1,20 +1,31 @@
-"""The plots on the left: one below the other, all with the same time axis.
+"""The plots on the left, drawn by Plotly.
 
-Scroll to zoom in time, drag to move, and click to choose a frame. Scroll or drag on the
-numbers at the left of a plot to change its height scale.
+Plotly is written in JavaScript, so the plots are a small web page inside the window. It comes
+from this computer, not from the internet. The work is divided like this:
+
+    plots.py    chooses what to draw, and which points
+    plots.js    tells Plotly how to draw it, and tells us what the user does
+
+Python calls the functions in plots.js with call(). plots.js calls the functions of Bridge.
 """
+import base64
+import json
+from pathlib import Path
+
 import numpy as np
-import pyqtgraph as pg
+import plotly
 from numba import njit
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QUrl, Signal, Slot
+from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import QFileDialog
 
 from spelunker_gold.visit import SECOND
 
-GROUPS = 3000          # about as many as a screen is wide
-PLOT_HEIGHT = 58       # the least height of a plot, in pixels
-ROW_HEIGHT = 17        # the height of a row with events
-NAME_WIDTH = 125       # the column with the names and the current values
-AXIS_WIDTH = 55        # the numbers next to it. The same for all plots, so that they line up.
+HERE = Path(__file__).parent
+PLOTLY = Path(plotly.__file__).parent / "package_data" / "plotly.min.js"
+GROUPS = 3000  # about twice as many as the plots are wide, because we also draw outside the view
 
 
 @njit(cache=True, nogil=True)
@@ -42,126 +53,114 @@ def thin_out(values, file_number, first, end, group_size):
     return chosen[:count]
 
 
-class PlainAxis(pg.AxisItem):
-    """An axis that writes numbers in full, with as many decimals as the zoom needs.
-
-    pyqtgraph itself would write every MJD of a visit as 60067.9.
-    """
-
-    def tickStrings(self, values, scale, spacing):
-        decimals = max(0, int(np.ceil(-np.log10(spacing * 1.001))))
-        return [f"{value:.{decimals}f}" for value in values]
-
-
-class TimeView(pg.ViewBox):
-    """The area of one plot. Scrolling and dragging change only the time, not the height."""
-
-    def wheelEvent(self, event, axis=None):
-        super().wheelEvent(event, axis=0 if axis is None else axis)
-
-    def mouseDragEvent(self, event, axis=None):
-        super().mouseDragEvent(event, axis=0 if axis is None else axis)
-
-
-class Marks(pg.GraphicsObject):
-    """Colored bands behind the data: one for every (start, end). Very short ones become lines."""
-
-    def __init__(self, spans, color, opacity=1.0, bottom=None, top=None):
-        super().__init__()
-        self.spans = np.array(spans, float).reshape(-1, 2)
-        self.color = pg.mkColor(color)
-        self.color.setAlphaF(opacity)
-        self.bottom, self.top = bottom, top  # None means: the full height of the plot
-        self.setZValue(-10)  # behind the data
-
-    def viewTransformChanged(self):
-        self.prepareGeometryChange()  # our size depends on what is visible
-
-    def boundingRect(self):
-        view = self.getViewBox()
-        return view.viewRect() if view else QRectF()
-
-    def paint(self, painter, *_):
-        view = self.boundingRect()
-        pixel = view.width() / max(self.getViewBox().width(), 1)
-        starts, ends = self.spans.T
-        visible = (ends >= view.left()) & (starts <= view.right())
-        starts, ends = starts[visible], np.maximum(ends[visible], starts[visible] + 1.5 * pixel)
-
-        # Marks that fall on the same pixel look like one, so draw only one of them.
-        short = ends - starts < 3 * pixel
-        _, first = np.unique(np.round(starts[short] / pixel), return_index=True)
-        starts = np.r_[starts[short][first], starts[~short]]
-        ends = np.r_[ends[short][first], ends[~short]]
-
-        bottom = view.top() if self.bottom is None else self.bottom
-        top = view.bottom() if self.top is None else self.top
-        for start, end in zip(starts, ends):
-            painter.fillRect(QRectF(start, bottom, end - start, top - bottom), self.color)
-
-
 def usual_range(values):
     """The lowest and highest value to show: the middle 99%, so that one bad fit can't flatten
     the plot, and a little extra space."""
     good = values[np.isfinite(values)]
     low, high = np.quantile(good, [0.005, 0.995]) if len(good) else (0, 1)
     space = 0.1 * (high - low) or 1
-    return low - space, high + space
+    return [float(low - space), float(high + space)]
 
 
-class Line:
-    """One series in its own plot. Its name and its value in the current frame are at the left."""
+def pack(numbers):
+    """Pack numbers as text in the way that Plotly can read. Much faster than writing them out."""
+    return {"dtype": "f8", "bdata": base64.b64encode(np.asarray(numbers, "<f8").tobytes()).decode()}
 
-    def __init__(self, plot, label, height, name, color, time, values, file_number, text_color):
-        self.time, self.values, self.file_number = time, values, file_number
-        self.curve = pg.PlotCurveItem(pen=pg.mkPen(color, width=1), skipFiniteCheck=True)
-        self.marker = pg.InfiniteLine(pen=pg.mkPen(text_color, width=1))
-        self.marker.setZValue(10)
-        self.plot, self.label, self.name, self.color = plot, label, name, color
-        plot.addItem(self.curve)
-        plot.addItem(self.marker)
-        plot.setYRange(*height, padding=0)
-        self.show_value("")
 
-    def show_value(self, text):
-        self.label.setText(f"<span style='color:{self.color}'><b>{self.name}</b><br>{text}</span>")
+class Series:
+    """One line to draw, with all its frames."""
 
-    def draw(self, start, end):
-        """Draw the part between two times."""
-        # One frame extra on both sides, so that the line continues to the edge.
-        first = max(np.searchsorted(self.time, start) - 1, 0)
-        last = min(np.searchsorted(self.time, end) + 1, len(self.time))
+    def __init__(self, name, color, time, values, file_number):
+        self.name, self.color, self.time, self.values = name, color, time, values
+        self.file_number = file_number
+
+    def part(self, start, end):
+        """The points to draw between two times."""
+        # Also take half a screen on both sides, so there is something to see while moving.
+        extra = (end - start) / 2
+        first = max(np.searchsorted(self.time, start - extra) - 1, 0)
+        last = min(np.searchsorted(self.time, end + extra) + 1, len(self.time))
         if last <= first:
-            self.curve.setData([], [])
-            return
+            return {"x": pack([]), "y": pack([])}
         size = int(np.ceil((last - first) / GROUPS))
         chosen = thin_out(self.values, self.file_number, first, last, size)
-        values, files = self.values[chosen], self.file_number[chosen]
 
-        # Connect a point to the next one if both have a value and are in the same file.
-        good = np.isfinite(values)
-        connect = np.zeros(len(chosen), np.int32)
-        connect[:-1] = good[:-1] & good[1:] & (files[:-1] == files[1:])
-        self.curve.setData(self.time[chosen], np.where(good, values, 0), connect=connect)
+        # An empty point ends the line, so that it doesn't bridge the gap to the next file.
+        new_file = np.flatnonzero(np.diff(self.file_number[chosen])) + 1
+        return {"x": pack(np.insert(self.time[chosen], new_file, np.nan)),
+                "y": pack(np.insert(self.values[chosen], new_file, np.nan))}
 
-    def move_marker(self, time):
-        self.marker.setValue(time)
+    def value_at(self, time):
+        """The value in the current frame, as text."""
         i = int(np.clip(np.searchsorted(self.time, time - 0.001 * SECOND), 0, len(self.time) - 1))
         near = abs(self.time[i] - time) < 60 * SECOND and np.isfinite(self.values[i])
-        self.show_value(f"{self.values[i]:.6g}" if near else "–")
+        return f"{self.values[i]:.6g}" if near else "–"
 
 
-class TimePlots(pg.GraphicsLayoutWidget):
+class Bridge(QObject):
+    """What plots.js can call. @Slot makes a function visible to JavaScript."""
+    zoomed, clicked, whole = Signal(float, float), Signal(float), Signal()
+
+    @Slot(float, float)
+    def on_zoom(self, start, end):
+        self.zoomed.emit(start, end)
+
+    @Slot(float)
+    def on_click(self, time):
+        self.clicked.emit(time)
+
+    @Slot()
+    def on_whole(self):
+        self.whole.emit()
+
+
+class Page(QWebEnginePage):
+    """Writes the errors of plots.js to the terminal, so that they don't go unnoticed."""
+
+    def javaScriptConsoleMessage(self, level, message, line, source):
+        if level == QWebEnginePage.JavaScriptConsoleMessageLevel.ErrorMessageLevel:
+            print(f"plots.js, line {line}: {message}")
+
+
+class TimePlots(QWebEngineView):
     clicked = Signal(float)  # the time that was clicked (MJD)
 
     def __init__(self):
         super().__init__()
-        self.lines, self.first, self.whole, self.now = [], None, (0, 1), None
-        self.heights = {}  # the usual range of every series, because finding it takes time
-        self.ci.layout.setHorizontalSpacing(0)  # so that the event rows line up with the plots
-        self.scene().sigMouseClicked.connect(self.on_click)
-        # Drawing again after every tiny movement would be too much, so wait a moment.
-        self.timer = QTimer(self, singleShot=True, interval=10, timeout=self.draw_lines)
+        self.series, self.whole, self.now = [], (0, 1), None
+        self.now_visible = (0, 1)  # the start and end of the visible part
+        self.heights = {}          # the usual range of every series, because finding it takes time
+        self.ready, self.waiting = False, []
+
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.profile = QWebEngineProfile(self)  # without a name: it keeps nothing on the disk
+        self.profile.downloadRequested.connect(self.save_picture)
+        page = Page(self.profile, self)
+        self.bridge, channel = Bridge(), QWebChannel(page)
+        channel.registerObject("bridge", self.bridge)
+        page.setWebChannel(channel)
+        self.setPage(page)
+        self.bridge.zoomed.connect(self.set_zoom)
+        self.bridge.clicked.connect(self.clicked)
+        self.bridge.whole.connect(self.show_all)
+
+        self.loadFinished.connect(self.on_loaded)
+        html = (HERE / "plots.html").read_text().replace("PLOTLY", QUrl.fromLocalFile(str(PLOTLY)).toString())
+        self.setHtml(html, QUrl.fromLocalFile(f"{HERE}/"))
+
+    def on_loaded(self, _):
+        self.ready = True
+        for text in self.waiting:
+            self.page().runJavaScript(text)
+        self.waiting = []
+
+    def call(self, function, *values):
+        """Call a function in plots.js. Before the page is ready, calls have to wait."""
+        text = f"{function}({', '.join(json.dumps(value) for value in values)})"
+        if self.ready:
+            self.page().runJavaScript(text)
+        else:
+            self.waiting.append(text)
 
     def show_series(self, series, rows, bands, whole, dark, keep_zoom):
         """Make all plots.
@@ -171,105 +170,61 @@ class TimePlots(pg.GraphicsLayoutWidget):
         bands   what to mark in every plot: a list of (color, opacity, spans)
         whole   the start and end of the visit
         """
-        zoom = self.zoom() if keep_zoom and self.first is not None else whole
-        text = "#efefef" if dark else "#191919"
-        self.setBackground("#000000" if dark else "#ffffff")
-        self.clear()
-        if not keep_zoom:
-            self.heights = {}  # this is a new visit
-        self.lines, self.first, self.whole = [], None, whole
+        if not keep_zoom:  # this is a new visit
+            self.heights, self.now_visible = {}, whole
+        self.whole = whole
+        self.series = [Series(*one) for one in series]
+        for one in self.series:
+            if one.name not in self.heights:
+                self.heights[one.name] = usual_range(one.values)
 
-        if rows:
-            plot = self.add_plot(text, column=0, columns=2)
-            plot.setFixedHeight(ROW_HEIGHT * len(rows) + 6)
-            plot.setYRange(0, len(rows), padding=0)
-            plot.setMouseEnabled(y=False)
-            names = []
-            for number, (name, color, spans) in enumerate(reversed(rows)):
-                plot.addItem(Marks(spans, color, bottom=number + 0.15, top=number + 0.85))
-                names.append((number + 0.5, name))
-            left = plot.getAxis("left")
-            left.setTicks([names])
-            left.setPen(None)  # no line, only the names
-            left.setTextPen(text)
-            left.setStyle(tickLength=0)
-            left.setWidth(NAME_WIDTH + AXIS_WIDTH)
-
-        for name, color, time, values, file_number in series:
-            plot = self.add_plot(text)
-            plot.showGrid(y=True, alpha=0.15)
-            for band_color, opacity, spans in bands:
-                plot.addItem(Marks(spans, band_color, opacity))
-            label = self.addLabel("", row=self.row, col=0, justify="right")
-            label.setFixedWidth(NAME_WIDTH)
-            if name not in self.heights:
-                self.heights[name] = usual_range(values)
-            self.lines.append(Line(plot, label, self.heights[name], name, color, time, values, file_number, text))
-
-        if self.first is None:
-            return
-        # Only the last plot shows the time.
-        plot.showAxis("bottom")
-        plot.getAxis("bottom").setTextPen(text)
-        plot.getAxis("bottom").enableAutoSIPrefix(False)  # write 60067.87, not 60.06787 thousand
-        plot.setLabel("bottom", "Time (MJD)")
-
-        self.setMinimumHeight(PLOT_HEIGHT * len(self.lines) + ROW_HEIGHT * len(rows) + 60)
-        self.first.vb.setLimits(xMin=whole[0] - 120 * SECOND, xMax=whole[1] + 120 * SECOND, minXRange=0.5 * SECOND)
-        self.first.vb.sigXRangeChanged.connect(lambda *_: self.timer.start())
-        self.set_zoom(*zoom)
-        self.draw_lines()
+        spans = lambda pairs: [[float(start), float(end)] for start, end in pairs]
+        self.call("drawPlots", {
+            "series": [{"name": one.name, "color": one.color, "height": self.heights[one.name]}
+                       for one in self.series],
+            "rows": [{"name": name, "color": color, "spans": spans(pairs)} for name, color, pairs in rows],
+            "bands": [{"color": color, "opacity": opacity, "spans": spans(pairs)}
+                      for color, opacity, pairs in bands],
+            "visit": f"{whole[0]}",  # when this changes, Plotly forgets the user's zoom
+            "dark": dark,
+        }, self.part())
         if self.now is not None:
             self.move_marker(self.now)
 
-    def add_plot(self, text_color, column=1, columns=1):
-        """Add an empty plot below the others."""
-        self.row = self.ci.layout.rowCount()
-        plot = self.addPlot(row=self.row, col=column, colspan=columns, viewBox=TimeView(),
-                            axisItems={side: PlainAxis(side) for side in ("left", "bottom")})
-        plot.hideButtons()
-        plot.setMenuEnabled(False)
-        plot.hideAxis("bottom")
-        left = plot.getAxis("left")
-        left.setWidth(AXIS_WIDTH)
-        left.setTextPen(text_color)
-        left.enableAutoSIPrefix(False)
-        plot.vb.disableAutoRange()
-        if self.first is None:
-            self.first = plot
-        else:
-            plot.setXLink(self.first)
-        return plot
+    def part(self):
+        """Everything that is needed to draw the visible part."""
+        start, end = (float(time) for time in self.now_visible)
+        return {"zoom": [start, end], "lines": [one.part(start, end) for one in self.series]}
 
     def zoom(self):
-        return tuple(self.first.vb.viewRange()[0])
+        return self.now_visible
 
     def set_zoom(self, start, end):
-        if self.first is not None:
-            self.first.setXRange(start, end, padding=0)
+        # Not smaller than half a second, and not further out than 2 minutes around the visit
+        start, end = max(start, self.whole[0] - 120 * SECOND), min(end, self.whole[1] + 120 * SECOND)
+        if end - start < 0.5 * SECOND:
+            middle = (start + end) / 2
+            start, end = middle - 0.25 * SECOND, middle + 0.25 * SECOND
+        self.now_visible = (start, end)
+        self.call("showPart", self.part(), False)
 
     def show_all(self):
-        self.set_zoom(*self.whole)
-
-    def draw_lines(self):
-        if self.first is not None:
-            for line in self.lines:
-                line.draw(*self.zoom())
+        """Show the whole visit, and give every plot its usual height scale again."""
+        self.now_visible = self.whole
+        self.call("showPart", self.part(), True)
 
     def move_marker(self, time, follow=False):
         """Move the line that shows the current frame. "follow" keeps it in view."""
         self.now = time
-        for line in self.lines:
-            line.move_marker(time)
-        if follow and self.first is not None:
-            start, end = self.zoom()
-            if not start <= time <= end:
-                self.set_zoom(time, time + end - start)
+        start, end = self.zoom()
+        if follow and not start <= time <= end:
+            self.set_zoom(time, time + end - start)
+        self.call("moveMarker", float(time), [one.value_at(time) for one in self.series])
 
-    def on_click(self, event):
-        if self.first is None or event.button() != Qt.MouseButton.LeftButton:
-            return
-        if event.double():
-            self.show_all()
-        else:
-            self.clicked.emit(self.first.vb.mapSceneToView(event.scenePos()).x())
+    def save_picture(self, download):
+        """The camera button: ask where to save the picture."""
+        path, _ = QFileDialog.getSaveFileName(self, "Save picture", "plots.png", "PNG (*.png)")
+        if path:
+            download.setDownloadDirectory(str(Path(path).parent))
+            download.setDownloadFileName(Path(path).name)
+            download.accept()

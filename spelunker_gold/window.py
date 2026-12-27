@@ -20,7 +20,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QPixma
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
     QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar,
-    QPushButton, QScrollArea, QSlider, QSpinBox, QTableWidget, QTableWidgetItem, QTreeWidget,
+    QPushButton, QSlider, QSpinBox, QTableWidget, QTableWidgetItem, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -85,8 +85,6 @@ class Window(QMainWindow):
     def make_plots_and_column(self):
         self.plots = TimePlots()
         self.plots.clicked.connect(self.on_plot_click)
-        scroll = QScrollArea(widgetResizable=True)  # scrolls if the plots don't fit
-        scroll.setWidget(self.plots)
 
         column = QWidget()
         column.setFixedWidth(330)
@@ -157,7 +155,7 @@ class Window(QMainWindow):
         both = QWidget()
         row = QHBoxLayout(both)
         row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(scroll, stretch=1)  # the plots get all the space that is left
+        row.addWidget(self.plots, stretch=1)  # the plots get all the space that is left
         row.addWidget(column)
         self.setCentralWidget(both)
 

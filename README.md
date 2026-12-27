@@ -32,13 +32,14 @@ start the app, or in the folder that you give with `--folder`.
 
 | To do this | Do this |
 |---|---|
-| Zoom in time | Scroll over the plots |
-| Move in time | Drag the plots |
-| See the whole visit | Double-click, or press Home |
+| Zoom in | Drag over a plot, sideways for time or in a box for both |
+| Move in time | Choose **Pan** in the toolbar at the top right, then drag |
+| See the whole visit | Double-click, press Home, or use the house in the toolbar |
 | Choose a frame | Click a plot. The picture of the star changes with it. |
 | Play or pause | Space |
 | One frame back or on | Left and right arrow keys |
-| Change the height of a plot | Scroll over the numbers at its left |
+| Change the height of a plot | Drag the numbers at its left |
+| Save a picture of the plots | The camera in the toolbar |
 | Find anomalies | **Run model on this program**, then click a type to go to the next one |
 
 All times are Modified Julian Dates (MJD, in UTC). Above the plots are rows with events: where files

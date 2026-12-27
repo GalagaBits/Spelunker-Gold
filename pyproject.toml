@@ -15,8 +15,10 @@ dependencies = [
     "astropy", "matplotlib", "numpy", "pandas", "pyarrow", "requests",
     "numba",               # fast fits
     "torch",               # runs the trained model
-    "PySide6-Essentials",  # the window
-    "pyqtgraph",           # the plots
+    "PySide6-Addons",      # the window
+    "PySide6-WebEngine",   # the web view that shows the plots
+    "plotly>=6",           # the plots
+    "pyqtgraph",           # the picture of the star
 ]
 
 [project.scripts]
@@ -26,4 +28,4 @@ spelunker-gold = "spelunker_gold.cli:main"
 packages = ["spelunker_gold"]
 
 [tool.setuptools.package-data]
-spelunker_gold = ["model.pt", "model_limits.json"]
+spelunker_gold = ["model.pt", "model_limits.json", "plots.html", "plots.js"]

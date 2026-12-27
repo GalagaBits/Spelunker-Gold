@@ -4,7 +4,7 @@ Where to find things:
 
     cli.py              the one-line command that starts the app
     window.py           the window: menus, the right column, and what happens when you click
-    plots.py            the plots on the left
+    plots.py            the plots on the left, together with plots.html and plots.js (Plotly)
     star.py             the picture of the guide star
     background.py       runs slow work without freezing the window
 
