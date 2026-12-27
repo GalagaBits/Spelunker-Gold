@@ -8,8 +8,8 @@ What happens when you open a program:
     set_frame()     moves the line and changes the picture (star.py)
 """
 import os
-import sys
 import threading
+from pathlib import Path
 from time import monotonic
 
 import numpy as np
@@ -59,18 +59,16 @@ class Window(QMainWindow):
     def __init__(self, token=None):
         super().__init__()
         self.program = None        # the program ID
-        self.only_observation = None  # if only one observation was opened
         self.files = None          # the table with all files of the program
         self.visit = None          # the visit on the screen, or several joined into one (see visit.py)
         self.frame = 0             # the current frame
         self.telemetry = {}        # code -> table, for this visit
         self.extra = {}            # series that Spelunker's functions made, for this visit
-        self.anomalies = None      # the model's results for the whole program
+        self.anomalies = None      # the model's results for this program, or None
         self.spelunkers = {}       # visit name -> the original Spelunker, once something needs it
         self.windows = []          # extra windows, with figures and tables
         self.stop = threading.Event()  # set when the user presses Cancel
         self.busy = False          # is a long job running?
-        self.go_to = None          # an anomaly to jump to once its visit is open
 
         self.setWindowTitle("Spelunker Gold")
         self.resize(1400, 950)
@@ -125,13 +123,6 @@ class Window(QMainWindow):
         self.combined.toggled.connect(self.draw)
         layout.addLayout(side_by_side(QLabel("Plots"), stacked, self.combined))
 
-        # The labels above the plots
-        self.show_visits = QCheckBox("Visits", checked=True)
-        self.show_stars = QCheckBox("Guide stars", checked=True)
-        self.show_visits.toggled.connect(self.draw)
-        self.show_stars.toggled.connect(self.draw)
-        layout.addLayout(side_by_side(QLabel("Labels"), self.show_visits, self.show_stars))
-
         # What to show
         self.show_list = QTreeWidget(headerHidden=True)
         self.show_list.setMinimumHeight(120)
@@ -143,12 +134,24 @@ class Window(QMainWindow):
         self.from_telescope = self.add_group("Telemetry")
         for code in [*telemetry.LINES, *telemetry.EVENTS]:
             self.add_choice(self.from_telescope, code, telemetry.name_of(code))
+        self.from_model = self.add_group("Model detections")
+        for kind in KIND_COLORS:
+            self.add_choice(self.from_model, kind, kind.capitalize(), ticked=True)
+        self.other_labels = self.add_group("Other labels")
+        for label in ("Visits", "Guide stars", "File starts", "Jitter alarms"):
+            self.add_choice(self.other_labels, label, label, ticked=True)
         self.show_list.itemChanged.connect(self.on_ticked)
         layout.addWidget(self.show_list, stretch=1)
 
         # The guide star
         self.star = StarView()
         layout.addWidget(self.star)
+        # What is drawn on top of it. A checkbox shows or hides its drawing right away.
+        self.show_cross = QCheckBox("Crosshair", checked=True)
+        self.show_contour = QCheckBox("Contour", checked=True)
+        self.show_cross.toggled.connect(self.star.cross.setVisible)
+        self.show_contour.toggled.connect(self.star.contour.setVisible)
+        layout.addLayout(side_by_side(QLabel("Fit"), self.show_cross, self.show_contour))
         self.frame_text = QLabel()
         layout.addWidget(self.frame_text)
         self.play_button = QPushButton("▶ Play", clicked=self.play_or_pause)
@@ -158,25 +161,20 @@ class Window(QMainWindow):
         layout.addLayout(side_by_side(QPushButton("◀", clicked=lambda: self.step(-1)), self.play_button,
                                       QPushButton("▶|", clicked=lambda: self.step(1)), self.speed_menu))
 
-        # Jitter alarms
-        self.show_alarms = QCheckBox("Jitter alarms", checked=True)
-        self.show_alarms.toggled.connect(self.draw)
+        # How strong the jitter must be for an alarm
         self.threshold = QSlider(Qt.Orientation.Horizontal, minimum=2, maximum=40, value=10)  # half sigmas
         # While the slider moves, draw only once in a while, so that it doesn't lag behind.
         self.slider_timer = QTimer(self, singleShot=True, interval=30, timeout=self.draw)
         self.threshold.valueChanged.connect(lambda _: self.slider_timer.start())
         self.alarm_text = QLabel()
-        layout.addLayout(side_by_side(self.show_alarms, self.threshold))
+        layout.addLayout(side_by_side(QLabel("Jitter threshold"), self.threshold))
         layout.addWidget(self.alarm_text)
 
         # The model
-        self.model_button = QPushButton("Run model on this program", clicked=self.run_model)
+        self.model_button = QPushButton("Run model on this visit", clicked=self.run_model)
         layout.addWidget(self.model_button)
         self.anomaly_text = QLabel(wordWrap=True)
         layout.addWidget(self.anomaly_text)
-        self.show_anomalies = QCheckBox("Mark them on the plots", checked=True)
-        self.show_anomalies.toggled.connect(self.draw)
-        layout.addWidget(self.show_anomalies)
         self.kind_list = QListWidget()
         self.kind_list.setFixedHeight(128)
         self.kind_list.setToolTip("Click a type to go to the next one")
@@ -291,7 +289,6 @@ class Window(QMainWindow):
 
     def on_job_failed(self, error):
         self.end_job()
-        self.go_to = None
         if isinstance(error, downloads.Stopped):
             self.statusBar().showMessage("Cancelled", 5000)
         else:
@@ -327,12 +324,9 @@ class Window(QMainWindow):
                 if files.empty:
                     show_message(self, f"Program {program} has no observation {observation}.")
                     return
-            self.program, self.only_observation, self.files = program, observation, files
+            self.program, self.files = program, files
             self.program_box.setText(str(program))
             self.visit_menu.fill(files)
-            from spelunker_gold import model
-            self.anomalies = model.read_results(program, observation)
-            self.show_anomaly_counts()
             visits = self.visit_menu.visits()
             self.open_visits([one for one in visits if one[1] == visit][:1] or visits[:1])
 
@@ -373,12 +367,15 @@ class Window(QMainWindow):
         self.start_job(f"Opening {what}", work, done)
 
     def show_visit(self, visit):
+        from spelunker_gold import model
         self.pause()
         self.visit, self.spelunkers = visit, {}
+        self.anomalies = model.read_results(visit.program)
+        self.show_anomaly_counts()
         self.telemetry, self.extra = {}, {}
         self.from_spelunker.takeChildren()
         self.from_spelunker.setHidden(True)
-        names = [(part.observation, part.number) for part in visit.parts]
+        names = numbers_of(visit)
         self.visit_menu.show_opened(names)
         self.setWindowTitle(f"Spelunker Gold: program {visit.program}, {readable(names)}")
         self.star.set_visit(visit)
@@ -388,9 +385,6 @@ class Window(QMainWindow):
         self.set_frame(0)
         for code in self.ticked(self.from_telescope):
             self.load_telemetry(code)
-        if self.go_to is not None:
-            self.zoom_to_anomaly(self.go_to)
-            self.go_to = None
 
     # ---------- Drawing ----------
 
@@ -408,24 +402,24 @@ class Window(QMainWindow):
 
         # The rows at the top: visits, guide stars, when files start, alarms, anomalies and telemetry events
         rows, bands = [], []
+        labels = self.ticked(self.other_labels)
         ends = [(part.time[0], part.time[-1]) for part in visit.parts]
-        if self.show_visits.isChecked():
+        if "Visits" in labels:
             names = [readable([(part.observation, part.number)]).replace(" Visit", "<br>Visit") for part in visit.parts]
             rows.append(event_row("Visits", "#666666", ends, names, bars=True))
 
         starts = visit.time[visit.first_frames]
-        stars = [star for *_, star in visit.files]
-        changes = [i for i in range(len(stars)) if i == 0 or stars[i] != stars[i - 1]]
-        since = starts[changes]
-        if self.show_stars.isChecked():
+        if "Guide stars" in labels:
+            stars = [star for *_, star in visit.files]
+            changes = [i for i in range(len(stars)) if i == 0 or stars[i] != stars[i - 1]]
+            since = starts[changes]
             until = [*since[1:], visit.time[-1]]
             rows.append(event_row("New guide star", "#40a02b", list(zip(since, until)), [stars[i] for i in changes]))
-        elif len(changes) > 1:
-            rows.append(event_row("New guide star", "#40a02b", list(zip(since[1:], since[1:]))))
-        rows.append(event_row("File starts", "#999999", list(zip(starts, starts))))
+        if "File starts" in labels:
+            rows.append(event_row("File starts", "#999999", list(zip(starts, starts))))
 
-        self.threshold.setEnabled(self.show_alarms.isChecked())
-        if self.show_alarms.isChecked():
+        self.threshold.setEnabled("Jitter alarms" in labels)
+        if "Jitter alarms" in labels:
             sigmas = self.threshold.value() / 2
             when = visit.time[visit.alarms(sigmas)]
             spans = list(zip(when, when))
@@ -437,13 +431,12 @@ class Window(QMainWindow):
             self.alarm_text.setText("")
 
         here = self.anomalies_here()
-        for kind, color in KIND_COLORS.items():
+        for kind in self.ticked(self.from_model):
             events = here[here["type"] == kind]
             if len(events):
                 spans = list(zip(events["start_mjd"], events["end_mjd"]))
-                rows.append(event_row(kind.capitalize(), color, spans))
-                if self.show_anomalies.isChecked():
-                    bands.append((color, 0.25, spans))
+                rows.append(event_row(kind.capitalize(), KIND_COLORS[kind], spans))
+                bands.append((KIND_COLORS[kind], 0.25, spans))
 
         for code in self.ticked(self.from_telescope):
             if code not in self.telemetry:
@@ -544,42 +537,30 @@ class Window(QMainWindow):
     # ---------- The model ----------
 
     def run_model(self):
-        """Run the model on every visit of the program, and download what is missing."""
-        if self.files is None or self.busy:
+        """Run the model on the visits on the screen. Their fits are ready, so nothing has to be downloaded."""
+        if self.visit is None:
             return
-        missing = downloads.missing(self.files)
-        if len(missing):
-            size = missing["size"].sum() / 1e6
-            question = (f"The model looks at the whole program. {len(missing)} files still have to be "
-                        f"downloaded: {size:,.0f} MB. Continue?")
-            if QMessageBox.question(self, "Run model", question) != QMessageBox.StandardButton.Yes:
-                return
-        program, files, token, only = self.program, self.files, self.token, self.only_observation
+        visit, before = self.visit, self.anomalies
 
         def work():
             from spelunker_gold import model
-            network = model.load_model()
-            visits, found = list(files.groupby(["observation", "visit"])), []
-            for count, ((observation, number), names) in enumerate(visits):
+            network, tables = model.load_model(), []
+            for count, part in enumerate(visit.parts):
                 if self.stop.is_set():
                     raise downloads.Stopped
-                where = f"Visit {count + 1} of {len(visits)}: "
-                progress = lambda message, percent: self.report(where + message, percent)
-                downloads.download(names, token, progress, self.stop)
-                in_order = fitting.in_order(names["name"])
-                if in_order:
-                    fits = fitting.fit_visit(program, observation, number, in_order, progress, self.stop)
-                    self.report(where + "Running the model", 100 * (count + 0.5) / len(visits))
-                    found.append(model.find_anomalies(network, program, observation, number, fits))
-            table = pd.concat(found, ignore_index=True)
-            fitting.save_csv(table, model.csv_path(program, only))
+                self.report(f"Running the model on {readable([(part.observation, part.number)])}",
+                            100 * (count + 0.5) / len(visit.parts))
+                tables.append(model.find_anomalies(network, part.program, part.observation, part.number, part.table))
+            if before is not None:  # keep the earlier results of the other visits
+                tables.append(before.drop(files_of(before, numbers_of(visit)).index))
+            table = pd.concat(tables).sort_values(["observation", "visit", "start_mjd"], ignore_index=True)
+            fitting.save_csv(table, model.csv_path(visit.program))
             return table
 
         def done(table):
-            if self.program == program:
-                self.anomalies = table
-                self.show_anomaly_counts()
-                self.draw()
+            self.anomalies = table
+            self.show_anomaly_counts(just_ran=True)
+            self.draw()
 
         self.start_job("Starting the model", work, done)
 
@@ -587,48 +568,33 @@ class Window(QMainWindow):
         """The anomalies of the visits on the screen."""
         if self.anomalies is None:
             return pd.DataFrame({"type": []})
-        return files_of(self.anomalies, [(part.observation, part.number) for part in self.visit.parts])
+        return files_of(self.anomalies, numbers_of(self.visit))
 
-    def show_anomaly_counts(self):
+    def show_anomaly_counts(self, just_ran=False):
+        """List how many anomalies of every kind the visits on the screen have."""
         self.kind_list.clear()
-        if self.anomalies is None:
-            self.anomaly_text.setText("The model hasn't run on this program yet.")
-            self.model_button.setText("Run model on this program")
-            return
-        self.model_button.setText("Run model again")
-        what = f"observation {self.only_observation}" if self.only_observation else "the whole program"
-        self.anomaly_text.setText(f"{len(self.anomalies):,} anomalies in {what}. Click a type to go to the next one.")
-        for kind, count in self.anomalies["type"].value_counts().items():
+        here = self.anomalies_here()
+        these = "these visits" if self.visit.joined else "this visit"
+        self.model_button.setText(f"Run model on {these}")
+        if len(here):
+            self.anomaly_text.setText(f"{len(here):,} anomalies found in {these}. Click a type to go to the next one.")
+        else:
+            self.anomaly_text.setText(f"The model found nothing in {these}." if just_ran else
+                                      f"No anomalies saved for {these}.")
+        for kind, count in here["type"].value_counts().items():
             line = QListWidgetItem(color_square(KIND_COLORS[kind]), f"{kind.capitalize()}: {count:,}")
             line.setData(Qt.ItemDataRole.UserRole, kind)
             self.kind_list.addItem(line)
 
     def next_anomaly(self, line):
-        """Go to the next anomaly of this kind after the current frame. With one visit on the screen, it also
-        goes on to the next visits. With several, it stays in those."""
-        if self.busy or self.visit is None:
-            return
+        """Go to the next anomaly of this kind after the current frame. After the last one comes the first."""
         kind = line.data(Qt.ItemDataRole.UserRole)
-        events = self.anomalies_here() if self.visit.joined else self.anomalies
-        events = events[events["type"] == kind].sort_values(["observation", "visit", "start_mjd"], ignore_index=True)
-        if events.empty:
-            self.statusBar().showMessage(f"No {kind} in these visits.", 5000)
-            return
-
-        # Which ones come after where we are now? If there are none, start again at the first.
-        part, _ = self.visit.part_of(self.frame)
-        here = (part.observation, part.number, self.visit.time[self.frame] + 0.01 * SECOND)
-        places = list(zip(events["observation"], events["visit"], events["start_mjd"]))
-        later = [i for i, place in enumerate(places) if place > here]
-        number = later[0] if later else 0
-        event = events.iloc[number]
+        events = self.anomalies_here()
+        events = events[events["type"] == kind].sort_values("start_mjd", ignore_index=True)
+        later = np.flatnonzero(events["start_mjd"] > self.visit.time[self.frame] + 0.01 * SECOND)
+        number = later[0] if len(later) else 0
         line.setText(f"{kind.capitalize()}: {number + 1:,} of {len(events):,}")
-
-        if self.visit.joined or (event["observation"], event["visit"]) == here[:2]:
-            self.zoom_to_anomaly(event)
-        else:
-            self.go_to = event
-            self.open_visits([(int(event["observation"]), int(event["visit"]))])
+        self.zoom_to_anomaly(events.iloc[number])
 
     def zoom_to_anomaly(self, event):
         start, end = event["start_mjd"], event["end_mjd"]
@@ -859,6 +825,11 @@ class Window(QMainWindow):
 
 # ---------- Small helpers ----------
 
+def numbers_of(visit):
+    """The (observation, visit) numbers of the visits on the screen."""
+    return [(part.observation, part.number) for part in visit.parts]
+
+
 def side_by_side(*widgets):
     row = QHBoxLayout()
     for widget in widgets:
@@ -906,8 +877,9 @@ def ask_numbers(window, title, questions):
 
 def open_window(program=None, observation=None, visit=None, token=None):
     """Start the app. This only returns when the window is closed."""
-    app = QApplication(sys.argv[:1])
+    app = QApplication(["Spelunker Gold"])  # the name in "About", "Hide" and "Quit"
     app.setApplicationName("Spelunker Gold")
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("icon.png"))))
     pg.setConfigOptions(antialias=False)
     background.start()
     window = Window(token)

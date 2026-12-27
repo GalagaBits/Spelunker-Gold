@@ -21,6 +21,11 @@ class StarView(pg.GraphicsLayoutWidget):
         self.cross = pg.ScatterPlotItem(symbol="+", size=16, pen=pg.mkPen("#ff3030", width=2), brush=None)
         self.view.addItem(self.cross)
 
+        # Countor of the Gaussian fit
+        # 
+        self.contour = pg.PlotCurveItem(pen=pg.mkPen("white", width=2))
+        self.view.addItem(self.contour)
+
     def set_visit(self, visit):
         """Choose the brightness range for every file: from the background to the brightest pixel."""
         self.visit, self.levels = visit, []
@@ -36,3 +41,13 @@ class StarView(pg.GraphicsLayoutWidget):
         self.picture.setRect(QRectF(-0.5, -0.5, 8, 8))
         x, y = self.visit.series["x_centroid"][frame], self.visit.series["y_centroid"][frame]
         self.cross.setData([x], [y]) if np.isfinite(x) else self.cross.setData([], [])
+
+
+        # Contour drawing
+        series = self.visit.series
+        around = np.linspace(0, 2 * np.pi, 60)
+        long = 1.1774 * series["larger_width"][frame] * np.cos(around)
+        short = 1.1774 * series["smaller_width"][frame] * np.sin(around)
+        theta = -series["theta"][frame]  # the fit counts its angle the other way around
+        self.contour.setData(x + long * np.cos(theta) - short * np.sin(theta),
+                                y + long * np.sin(theta) + short * np.cos(theta))

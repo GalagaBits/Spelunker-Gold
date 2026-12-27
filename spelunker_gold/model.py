@@ -156,13 +156,12 @@ def find_anomalies(network, program, observation, visit, fits):
     return pd.DataFrame(rows, columns=list(COLUMNS)).astype(COLUMNS)
 
 
-def csv_path(program, observation=None):
-    """Where the results are. If only one observation was opened, they get their own file."""
-    part = f"_obs{observation}" if observation else ""
-    return OUTPUTS / "anomalies" / f"{program}{part}_anomalies.csv"
+def csv_path(program):
+    """Where the results of a program are. They hold every visit that the model has run on."""
+    return OUTPUTS / "anomalies" / f"{program}_anomalies.csv"
 
 
-def read_results(program, observation=None):
-    """Earlier results, or None if the model hasn't run on this program yet."""
-    path = csv_path(program, observation)
+def read_results(program):
+    """Earlier results, or None if there are none for this program."""
+    path = csv_path(program)
     return pd.read_csv(path).astype(COLUMNS) if path.exists() else None

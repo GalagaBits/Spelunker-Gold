@@ -28,4 +28,4 @@ spelunker-gold = "spelunker_gold.cli:main"
 packages = ["spelunker_gold"]
 
 [tool.setuptools.package-data]
-spelunker_gold = ["model.pt", "model_limits.json", "plots.html", "plots.js"]
+spelunker_gold = ["model.pt", "model_limits.json", "plots.html", "plots.js", "icon.png"]
