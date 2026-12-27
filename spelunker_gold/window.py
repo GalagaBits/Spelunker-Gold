@@ -78,7 +78,14 @@ class Window(QMainWindow):
         self.make_status_bar()
 
         self.play_timer = QTimer(self, interval=16, timeout=self.play_step)
-        QApplication.styleHints().colorSchemeChanged.connect(lambda _: self.draw())
+        QApplication.styleHints().colorSchemeChanged.connect(lambda _: (self.set_background(), self.draw()))
+        self.set_background()
+
+    def set_background(self):
+        """Black or white behind the plots and the star, also while there is nothing to show yet."""
+        dark = QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+        self.star.setBackground("#000000" if dark else "#ffffff")
+        self.plots.page().setBackgroundColor("#000000" if dark else "#ffffff")
 
     # ---------- Building the window ----------
 
@@ -421,7 +428,6 @@ class Window(QMainWindow):
                                telemetry.segments(when)))
 
         dark = QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
-        self.star.setBackground("#000000" if dark else "#ffffff")
         self.plots.show_series(series, rows, bands, (visit.time[0], visit.time[-1]), dark, keep_zoom)
 
     def on_ticked(self, choice, _):

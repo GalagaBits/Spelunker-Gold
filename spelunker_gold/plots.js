@@ -176,7 +176,6 @@ function draw() {
     values.append(value);
   });
 
-  document.body.style.background = background;
   marker.style.background = text;
   marker.style.top = `${TOP + rowsHeight}px`;
   marker.style.height = `${inside - rowsHeight}px`;
