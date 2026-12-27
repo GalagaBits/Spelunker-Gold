@@ -61,6 +61,7 @@ saved files. They are in `spelunker_outputs`, in the folder where you started th
 | Feature | How to use it |
 |---|---|
 | Zoom in | Drag over a plot |
+| Zoom in or out in time only | Click **+** or **−** in the toolbar at the top right |
 | Move in time | Choose **Pan** in the toolbar, then drag |
 | See the whole visit again | Double-click, or press Home |
 | Change the height of one plot | Move the mouse over it and click **+** or **−** |

@@ -44,8 +44,20 @@ const SETTINGS = {
   doubleClick: false,  // we do that ourselves, see listen()
   doubleClickDelay: 500,  // the most time between two clicks, in milliseconds
   // The last one would send the plot to a website.
-  modeBarButtonsToRemove: ["resetScale2d", "autoScale2d", "select2d", "lasso2d", "sendChartToCloud"],
+  // Plotly's own plus and minus also change the heights, so we make our own.
+  modeBarButtonsToRemove: ["resetScale2d", "autoScale2d", "select2d", "lasso2d", "sendChartToCloud",
+                           "zoomIn2d", "zoomOut2d"],
   modeBarButtonsToAdd: [{
+    name: "timeIn",
+    title: "Zoom in on the time",
+    icon: Plotly.Icons.zoom_plus,
+    click: () => zoomTime(1 / 2),
+  }, {
+    name: "timeOut",
+    title: "Zoom out",
+    icon: Plotly.Icons.zoom_minus,
+    click: () => zoomTime(2),
+  }, {
     name: "home",
     title: "Show the whole visit",
     icon: Plotly.Icons.home,
@@ -187,6 +199,16 @@ function zoomHeight(number, size) {
   const [low, high] = plot._fullLayout[axis].range;
   const centre = part.lines[number].centre;
   Plotly.relayout(plot, { [`${axis}.range`]: [centre + (low - centre) * size, centre + (high - centre) * size] });
+}
+
+
+// Shows a shorter or longer time. The middle stays where it is, and so do the height scales.
+function zoomTime(size) {
+  const [start, end] = plot._fullLayout.xaxis.range;
+  const middle = (start + end) / 2;
+  const half = (end - start) / 2 * size;
+  // This also tells Python, see "plotly_relayout" in listen().
+  Plotly.relayout(plot, { "xaxis.range[0]": middle - half, "xaxis.range[1]": middle + half });
 }
 
 
