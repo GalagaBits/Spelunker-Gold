@@ -15,5 +15,7 @@ Where to find things:
     jitter.py           measures jitter and finds the alarms
     model.py            the trained neural network that names anomalies
     telemetry.py        downloads the telescope's own measurements
+    identification.py   merges the big pictures that Webb used to find the guide stars, with coordinates
+    skymap.py           the window that shows them
     spelunker_tools.py  uses the original Spelunker's functions
 """

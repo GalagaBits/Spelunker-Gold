@@ -73,17 +73,22 @@ def list_files(program, token=None):
 
 def search_mast(program, token):
     """Ask MAST for the name and size of every calibrated guide star file of a program."""
+    return [(row["fileName"], row["fileSize"]) for row in ask_mast(program, token, "FGS_FINEGUIDE", "fileName,fileSize")]
+
+
+def ask_mast(program, token, kind, columns):
+    """Ask MAST about one kind of guide star file, for example FGS_FINEGUIDE. Returns one dictionary per file."""
     question = {
         "service": "Mast.Jwst.Filtered.GuideStar",
         "format": "json",
-        "params": {"columns": "fileName,fileSize", "filters": [
+        "params": {"columns": columns, "filters": [
             {"paramName": "program", "values": [str(program)]},
-            {"paramName": "exp_type", "values": ["FGS_FINEGUIDE"]},
+            {"paramName": "exp_type", "values": [kind]},
         ]},
     }
     answer = requests.post(MAST_SEARCH, data={"request": json.dumps(question)}, headers=login(token), timeout=60)
     answer.raise_for_status()  # stops with an error if MAST could not answer
-    return [(row["fileName"], row["fileSize"]) for row in answer.json().get("data", [])]
+    return answer.json().get("data", [])
 
 
 def is_complete(path):

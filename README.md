@@ -61,6 +61,17 @@ varies. That way, series with different units fit in one plot. The names still s
 
 The menus **Fit**, **Plot**, **Export** and **Info** hold the original Spelunker's functions.
 
+**Plot > Identification images** is new. It merges the big pictures that Webb took to find the guide stars, of
+all visits, into one plot with coordinates and all guide stars of the program. Each picture is about 66 MB, so
+the app asks before it downloads them. The coordinates come from matching the stars with the Gaia catalog,
+because the ones in the files are only placeholders. The correction for the guiders' optics is Webb's official
+one (SIAF). A few guide stars are listed at a faint star next to the bright one that Webb really tracked.
+Those are drawn at the bright star, and the text above the plot names them. If a picture has too few stars, it
+is placed approximately, and the title says so.
+
+The buttons at the top right of each plot are zoom (drag a box), pan (drag to move), plus, minus and home,
+which shows the whole plot again. Scrolling zooms too.
+
 ## Files
 
 | In `spelunker_outputs/` | What it is |

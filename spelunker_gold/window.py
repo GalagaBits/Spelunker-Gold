@@ -231,6 +231,7 @@ class Window(QMainWindow):
                 ("Binned flux…", self.plot_binned, None),
                 ("Periodogram", self.plot_periodogram, None),
                 ("Sky map of the guide stars", self.plot_sky, None),
+                ("Identification images", self.plot_identification, None),
                 ("Guide star changes", lambda: self.plot_changes("GUIDESTAR"), None),
                 ("File changes", lambda: self.plot_changes("FILENAME"), None),
             ],
@@ -698,6 +699,31 @@ class Window(QMainWindow):
         self.with_spelunker("Downloading the sky map", lambda tools, spk: tools.sky_map(spk),
                             lambda figure: self.show_figure("Sky map", figure))
 
+    def plot_identification(self):
+        """Plot the big pictures that Webb used to find the guide stars, of all visits of the program."""
+        if self.program is None:
+            self.statusBar().showMessage("Open a program first.", 5000)
+            return
+        from spelunker_gold import identification, skymap
+        program, token = self.program, self.token
+        title = "Identification images"
+
+        def ask(images):
+            """These files are big, so ask before downloading them."""
+            missing = downloads.missing(images)
+            question = (f"Program {program} has identification images of {len(images)} visits. "
+                        f"{len(missing)} still have to be downloaded ({missing['size'].sum() / 1e6:.0f} MB). Continue?")
+            if len(missing) == 0 or QMessageBox.question(self, title, question) == QMessageBox.StandardButton.Yes:
+                self.start_job("Downloading the images", lambda: make(images),
+                               lambda result: self.show_window(title, skymap.SkyMap(result), f"program {program}"))
+
+        def make(images):
+            downloads.download(images, token, self.report, self.stop)
+            self.report("Matching the stars with Gaia", 0)
+            return identification.merge_program(program, images, identification.list_guide_stars(program, token))
+
+        self.start_job("Looking for identification images", lambda: identification.list_images(program, token), ask)
+
     def plot_changes(self, what):
         self.with_spelunker("Drawing", lambda tools, spk: tools.changes(spk, what),
                             lambda figure: self.show_figure("Changes", figure))
@@ -738,10 +764,13 @@ class Window(QMainWindow):
 
     # ---------- Extra windows and questions ----------
 
-    def show_window(self, title, content):
-        """Open an extra window. We must remember it, or Python throws it away."""
+    def show_window(self, title, content, about=None):
+        """Open an extra window. We must remember it, or Python throws it away.
+
+        about says what the window is about. Usually that is the visit on the screen.
+        """
         window = QMainWindow()
-        window.setWindowTitle(f"{title}: {self.visit.name}")
+        window.setWindowTitle(f"{title}: {about or self.visit.name}")
         window.setCentralWidget(content)
         window.resize(1000, 700)
         window.show()
