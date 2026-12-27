@@ -82,8 +82,13 @@ class Window(QMainWindow):
         self.set_background()
 
     def set_background(self):
-        """Black or white behind the plots and the star, also while there is nothing to show yet."""
+        """Black or white behind the plots and the star, also while there is nothing to show yet.
+
+        The app's icon changes along with it.
+        """
         dark = QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+        icon = "icon_dark.png" if dark else "icon.png"
+        QApplication.setWindowIcon(QIcon(str(Path(__file__).with_name(icon))))
         self.star.setBackground("#000000" if dark else "#ffffff")
         self.plots.page().setBackgroundColor("#000000" if dark else "#ffffff")
 
@@ -879,7 +884,6 @@ def open_window(program=None, observation=None, visit=None, token=None):
     """Start the app. This only returns when the window is closed."""
     app = QApplication(["Spelunker Gold"])  # the name in "About", "Hide" and "Quit"
     app.setApplicationName("Spelunker Gold")
-    app.setWindowIcon(QIcon(str(Path(__file__).with_name("icon.png"))))
     pg.setConfigOptions(antialias=False)
     background.start()
     window = Window(token)

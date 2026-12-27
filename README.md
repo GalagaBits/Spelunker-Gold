@@ -7,100 +7,147 @@
 
 ---
 
-Exploring and detecting anomalies on the JWST using guide star data.
+A desktop app to explore JWST guide star data and find anomalies in it. It extends
+[Spelunker](https://github.com/GalagaBits/JWST-FGS-Spelunker).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/screenshot_dark.png">
+  <img src="images/screenshot.png" alt="The app, zoomed in on two shaking events">
+</picture>
+
+*Two shaking events in program 1366. The plots show the guide star, its jitter, and where the fine steering mirror (FSM) was told to go.*
 
 ## Install
 
+You need [Git](https://git-scm.com/downloads) and
+[Miniconda](https://www.anaconda.com/docs/getting-started/miniconda/install). Then run these lines
+in a terminal:
+
 ```bash
+git clone https://github.com/GalagaBits/Spelunker-Gold.git
+cd Spelunker-Gold
+conda create -n spelunker-gold python=3.11
 conda activate spelunker-gold
 pip install -e .
 ```
 
+The app itself is only 5 MB, but the packages it needs take about 3.3 GB. So the last line can take a few minutes. You only have to install once.
+
 ## Start
 
+Every time you open a new terminal, activate the environment first:
+
 ```bash
-spelunker-gold 1534                    # open a program
-spelunker-gold 1534 --obs 2            # only one observation
-spelunker-gold 1534 --obs 2 --visit 1  # start with this visit
+conda activate spelunker-gold
+spelunker-gold 1534
 ```
 
-The first time, it downloads the visit from MAST and fits every frame. The next time, it reads
-them from your computer. Everything is kept in `spelunker_outputs/`, inside the folder where you
-start the app, or in the folder that you give with `--folder`.
+`1534` is a JWST program ID. You can also leave it out and type one in the app.
 
-## Use
-
-| To do this | Do this |
+| Command | What it opens |
 |---|---|
-| Zoom in | Drag over a plot, sideways for time or in a box for both |
-| Move in time | Choose **Pan** in the toolbar at the top right, then drag |
-| See the whole visit | Double-click, press Home, or use the house in the toolbar |
-| Zoom in on the values of one plot | Move the mouse over it and click **+** or **−** at its top right |
-| Put all lines in one plot | Choose **Combined** above the list |
-| Choose a frame | Click a plot. The picture of the star changes with it. |
-| Show the fit on the star | Tick **Crosshair** for its center, and **Contour** for the line at half of its peak. |
-| Play or pause | Space |
-| One frame back or on | Left and right arrow keys |
-| Change the height of a plot | Drag the numbers at its left |
-| Save a picture of the plots | The camera in the toolbar |
-| Find anomalies | **Run model on this visit** (or **these visits**), then click a type to go to the next one |
+| `spelunker-gold` | The app, without a program |
+| `spelunker-gold 1534 --obs 2` | Only observation 2 |
+| `spelunker-gold 1534 --obs 2 --visit 1` | Observation 2, starting with visit 1 |
+| `spelunker-gold 1534 --folder ~/jwst` | Program 1534, with its files kept in `~/jwst` (the folder must exist) |
 
-All times are Modified Julian Dates (MJD, in UTC). Above the plots are rows with events: where files
-start, jitter alarms, anomalies, and the telemetry events that you tick. In the list, **Model detections**
-turns each kind of anomaly on or off, and **Other labels** does so for the visits, the guide stars, the
-file starts and the jitter alarms.
+The first time you open a visit, the app downloads it and fits every frame. After that, it uses the
+saved files. They are in `spelunker_outputs`, in the folder where you started the app.
 
-Telemetry has four series called **Pointing + roll** (`SA_ZATTEST1` to `SA_ZATTEST4`). Together they
-say where the telescope points and how it is rolled, as a quaternion. One of them alone doesn't say
-anything about the direction.
+## Features
 
-**FSM** is the fine steering mirror, the small mirror that keeps the star steady. **FSM X** and **FSM Y**
-are where it is, as the angle of the mirror in radians. The two **command** series are where it was told
-to go, as an angle on the sky in arcseconds. So their numbers can't be compared directly. **Aft optics**
-is the temperature of the part that holds this mirror and the telescope's third mirror.
+**Plots**
 
-In the **Combined** plot, every line shows how far it is from its own median, in σ: how much it usually
-varies. That way, series with different units fit in one plot. The names still show the real values.
-
-The menu under the token box chooses the visits. Click a name to open one visit or a whole observation, or
-tick several visits, also of different observations, and press **Open**. They are then shown together, in
-order of time. The empty time between them, which can be months, is cut short. The time axis still shows the
-real MJD. The tables in the **Info** menu cover all open visits. The **Fit**, **Plot** and **Export** menus
-use the visit of the current frame.
-
-The menus **Fit**, **Plot**, **Export** and **Info** hold the original Spelunker's functions.
-
-**Plot > Identification images** is new. It merges the big pictures that Webb took to find the guide stars, of
-all visits, into one plot with coordinates and all guide stars of the program. Each picture is about 66 MB, so
-the app asks before it downloads them. The coordinates come from matching the stars with the Gaia catalog,
-because the ones in the files are only placeholders. The correction for the guiders' optics is Webb's official
-one (SIAF). A few guide stars are listed at a faint star next to the bright one that Webb really tracked.
-Those are drawn at the bright star, and the text above the plot names them. If a picture has too few stars, it
-is placed approximately, and the title says so.
-
-The buttons at the top right of each plot are zoom (drag a box), pan (drag to move), plus, minus and home,
-which shows the whole plot again. Scrolling zooms too.
-
-## Files
-
-| In `spelunker_outputs/` | What it is |
+| Feature | How to use it |
 |---|---|
-| `mastDownload/` | The guide star files from MAST, where Spelunker puts them too |
-| `gaussfits/` | One CSV per visit with the fit of every frame. The columns are explained in `fitting.py`. |
-| `anomalies/` | One CSV per program with what the model found, in every visit it has run on |
-| `telemetry/` | One CSV for every telemetry series that you ticked |
+| Zoom in | Drag over a plot |
+| Move in time | Choose **Pan** in the toolbar, then drag |
+| See the whole visit again | Double-click, or press Home |
+| Change the height of one plot | Move the mouse over it and click **+** or **−** |
+| Choose what to plot | Tick it in the list on the right |
+| Put all lines in one plot | Choose **Combined**. Each line then shows how far it is from its median, in σ. |
+| Save a picture | Click the camera in the toolbar |
 
-## Good to know
+**Guide star**
 
-- **The model can be wrong.** It often calls the start of a file "movement" and the end "lost star",
-  which can simply be guiding that starts or stops.
-- **X and Y width can swap** from one frame to the next, because the fit can swap its two sides.
-  The larger and smaller width don't have that problem, and theta is the angle of the larger one.
-- **The plots show the middle 99% of the values**, so the most extreme ones can be outside the picture.
-- **Telemetry and private programs need a MAST token.** Enter it in the box under the program ID, or
-  set `MAST_API_TOKEN` before you start the app. The app never saves it. You can create one at
-  [auth.mast.stsci.edu](https://auth.mast.stsci.edu).
+| Feature | How to use it |
+|---|---|
+| See the star at any moment | Click a plot |
+| Show the fit on the star | Tick **Crosshair** for its center, or **Contour** for its shape |
+| Play the frames | Press Space |
+| Go one frame back or on | Press the left or right arrow key |
 
-## Code
+**Anomalies**
 
-Start reading in `spelunker_gold/__init__.py`, which says what every file does.
+| Feature | How to use it |
+|---|---|
+| Find anomalies with the trained model | Click **Run model on this visit** |
+| Go to the next anomaly | Click its type in the list below the button |
+| Find sudden jitter | Move the **Jitter threshold**. Orange lines show the alarms. |
+
+The model finds shaking, blur, movement, shape changes, pixel flashes and lost stars. It can be wrong,
+so always look at the data too.
+
+**Visits and extra windows**
+
+| Feature | How to use it |
+|---|---|
+| Open several visits together | Tick them in the visit menu, then press **Open** |
+| Bin the flux | **Plot > Binned flux** |
+| Look for repeating signals | **Plot > Periodogram** |
+| See the guide stars on the sky | **Plot > Identification images** (about 66 MB per picture) |
+| See where each file starts | **Plot > File changes** |
+| List the guide stars or files | **Info > Guide stars** or **Info > Files** |
+| Save the time and flux | **File > Save time and flux as text** |
+
+All times are Modified Julian Dates (MJD, in UTC).
+
+## Telemetry
+
+Telemetry is what the telescope measured itself. Each series has a code, called a mnemonic. To plot one,
+tick it under **Telemetry** in the list.
+
+This needs a free MAST token. Create one at [auth.mast.stsci.edu](https://auth.mast.stsci.edu) and paste it
+in the box under the program ID. The app never saves it. Private programs need a token too.
+
+These are the mnemonics in the app:
+
+| Mnemonic | Name in the app | What it is |
+|---|---|---|
+| `SA_ZATTEST1` to `SA_ZATTEST4` | Pointing + roll 1 to 4 | Where the telescope points and how it is rolled (a quaternion, so use all four together) |
+| `SO_ZFXPOSNS` | FSM X (rad) | Angle of the fine steering mirror, which keeps the star steady |
+| `SO_ZFYPOSNS` | FSM Y (rad) | The same, in Y |
+| `SA_ZADUCMDX` | FSM X command (″) | Where that mirror was told to go, as an angle on the sky |
+| `SA_ZADUCMDY` | FSM Y command (″) | The same, in Y |
+| `SO_ZAOSTMPS` | Aft optics (K) | Temperature of the aft optics, which hold the third mirror and the fine steering mirror, measured at the radiator |
+| `SA_ZFGINSTCT` | Onboard counts | Brightness of the guide star, measured on board |
+| `SA_ZFGGSPOSX` | Onboard X position | Position of the guide star, measured on board |
+| `SA_ZFGGSPOSY` | Onboard Y position | The same, in Y |
+| `SA_ZFGPSFX` | Onboard star width X | Width of the guide star, measured on board |
+| `SA_ZFGPSFY` | Onboard star width Y | The same, in Y |
+| `SA_ZMOMMAG` | Stored momentum | Total momentum of the observatory (Nms) |
+| `IFGS_ENGG1_FPATEMP` | FGS1 detector (K) | Temperature of the guider 1 detector |
+| `IFGS_ENGG2_FPATEMP` | FGS2 detector (K) | Temperature of the guider 2 detector |
+| `IFGS_ENGG1_ASICTEMP` | FGS1 electronics (K) | Temperature of the guider 1 electronics |
+| `IFGS_ENGG2_ASICTEMP` | FGS2 electronics (K) | Temperature of the guider 2 electronics |
+| `INIS_FWMTRCURR` | NIRISS wheel current | Current of the NIRISS filter wheel motor |
+
+These three are shown as events above the plots:
+
+| Mnemonic | Name in the app | What it marks |
+|---|---|---|
+| `SA_ZHGAUPST` | Antenna moving | The high-gain antenna is moving |
+| `SA_ZMOMUNLST` | Momentum unload | The telescope is getting rid of stored momentum |
+| `SA_ZFGCOSRAY` | Cosmic-ray flag | The guider flagged a cosmic ray |
+
+To learn more:
+
+- [Using the Engineering Data Portal](https://outerspace.stsci.edu/spaces/MASTDOCS/pages/113771415/Using+the+Engineering+Data+Portal):
+  the guide to JWST engineering telemetry
+- [Engineering Data Portal](https://mast.stsci.edu/portal/Mashup/Clients/jwstedb/jwstedb.html): search and download
+  any mnemonic in your browser
+- [Mnemonic lookup](https://mast.stsci.edu/viz/docs/info.html): get the official description of a mnemonic, for example
+  [`SO_ZFXPOSNS`](https://mast.stsci.edu/viz/api/v0.1/info/mnemonics?name=SO_ZFXPOSNS)
+- [Using MAST APIs](https://outerspace.stsci.edu/spaces/MASTDOCS/pages/113771434/Using+MAST+APIs): the rules and tokens
+- [MAST API documentation](https://mast.stsci.edu/api/v0/): how to search and download from code
+- [astroquery.mast](https://astroquery.readthedocs.io/en/latest/mast/mast.html): the same, from Python

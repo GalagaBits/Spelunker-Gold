@@ -6,3 +6,6 @@ anomaly_site/data/
 
 # Made by "pip install -e ."
 *.egg-info/
+
+# Made by Finder
+.DS_Store
