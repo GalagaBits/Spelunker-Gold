@@ -60,13 +60,6 @@ class Visit:
             first += len(part.time)
         return part, first
 
-    def spread_out(self, part, values):
-        """Values for the frames of one part -> values for all frames, with NaN in the other parts."""
-        everywhere = np.full(len(self.time), np.nan)
-        first = np.searchsorted(self.time, part.time[0])
-        everywhere[first:first + len(values)] = values
-        return everywhere
-
     def alarms(self, threshold):
         """The frames with a jitter alarm."""
         # A comparison with a missing value is always False, so those frames give no alarm.

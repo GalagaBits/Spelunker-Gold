@@ -18,7 +18,7 @@ import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
     QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar,
     QPushButton, QRadioButton, QSlider, QSpinBox, QTableWidget, QTableWidgetItem, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
@@ -47,7 +47,6 @@ SERIES = {
 }
 NOT_TICKED_AT_START = {"flux"}
 TELEMETRY_COLOR = "#5f8f3e"
-SPELUNKER_COLOR = "#a0522d"
 ALARM_COLOR = "#ff8c00"
 KIND_COLORS = {"shaking": "#e03131", "blur": "#1c7ed6", "movement": "#2f9e44", "shape change": "#9c36b5",
                "pixel flash": "#e6b800", "lost star": "#868e96"}
@@ -63,7 +62,6 @@ class Window(QMainWindow):
         self.visit = None          # the visit on the screen, or several joined into one (see visit.py)
         self.frame = 0             # the current frame
         self.telemetry = {}        # code -> table, for this visit
-        self.extra = {}            # series that Spelunker's functions made, for this visit
         self.anomalies = None      # the model's results for this program, or None
         self.spelunkers = {}       # visit name -> the original Spelunker, once something needs it
         self.windows = []          # extra windows, with figures and tables
@@ -134,8 +132,6 @@ class Window(QMainWindow):
         self.fitted = self.add_group("Fits", expanded=True)
         for name, (label, _) in SERIES.items():
             self.add_choice(self.fitted, name, label, ticked=name not in NOT_TICKED_AT_START)
-        self.from_spelunker = self.add_group("From Spelunker's functions (Fit menu)")
-        self.from_spelunker.setHidden(True)
         self.from_telescope = self.add_group("Telemetry")
         for code in [*telemetry.LINES, *telemetry.EVENTS]:
             self.add_choice(self.from_telescope, code, telemetry.name_of(code))
@@ -244,7 +240,6 @@ class Window(QMainWindow):
                 ("Files", self.show_files, None),
             ],
         }
-        self.actions_by_name = {}
         for title, entries in menus.items():
             menu = self.menuBar().addMenu(title)
             for entry in entries:
@@ -258,7 +253,6 @@ class Window(QMainWindow):
                 if shortcut:
                     action.setShortcut(QKeySequence(shortcut))
                 menu.addAction(action)
-                self.actions_by_name[text] = action
 
     def make_status_bar(self):
         self.progress_bar = QProgressBar(maximumWidth=200)
@@ -377,9 +371,7 @@ class Window(QMainWindow):
         self.visit, self.spelunkers = visit, {}
         self.anomalies = model.read_results(visit.program)
         self.show_anomaly_counts()
-        self.telemetry, self.extra = {}, {}
-        self.from_spelunker.takeChildren()
-        self.from_spelunker.setHidden(True)
+        self.telemetry = {}
         names = numbers_of(visit)
         self.visit_menu.show_opened(names)
         self.setWindowTitle(f"Spelunker Gold: program {visit.program}, {readable(names)}")
@@ -402,8 +394,6 @@ class Window(QMainWindow):
         for name in self.ticked(self.fitted):
             label, color = SERIES[name]
             series.append((label, color, visit.time, visit.series[name], visit.file_number))
-        for name in self.ticked(self.from_spelunker):
-            series.append((name, SPELUNKER_COLOR, visit.time, self.extra[name], visit.file_number))
 
         # The rows at the top: visits, guide stars, when files start, alarms, anomalies and telemetry events
         rows, bands = [], []
@@ -642,45 +632,6 @@ class Window(QMainWindow):
 
         self.start_job(message, job, finish)
 
-    def fit_with_spelunker(self, message, work):
-        """The same, for work that makes new series to plot."""
-        whole = self.visit
-
-        def spread_out(tools, spk, visit):
-            return {name: whole.spread_out(visit, values) for name, values in work(tools, spk, visit).items()}
-
-        self.with_spelunker(message, spread_out, self.add_series)
-
-    def add_series(self, new):
-        """Add series that Spelunker made to the list, and show them."""
-        old = [self.from_spelunker.child(i).data(0, Qt.ItemDataRole.UserRole)
-               for i in range(self.from_spelunker.childCount())]
-        for name, values in new.items():
-            # If several visits are open, the series may have values for another visit already. Keep those.
-            before = self.extra.get(name, values)
-            self.extra[name] = np.where(np.isfinite(values), values, before)
-            if name not in old:
-                self.add_choice(self.from_spelunker, name, name, ticked=True)
-        self.from_spelunker.setHidden(False)
-        self.from_spelunker.setExpanded(True)
-        self.draw()
-
-    def quick_fit(self):
-        self.fit_with_spelunker("Quick fit", lambda tools, spk, visit: tools.quick_fit(visit, spk))
-
-    def optimize(self):
-        answers = ask_numbers(self, "Optimized photometry", {
-            "Pixels to use (0: find the best number)": (0, 0, 64),
-            "Try from this many pixels": (1, 1, 64),
-            "Up to this many": (30, 1, 64),
-            "Frames per bin": (100, 2, 100000),
-        })
-        if answers:
-            self.fit_with_spelunker("Optimizing the photometry",
-                                    lambda tools, spk, visit: tools.optimized_flux(visit, spk, *answers))
-
-    def normalize(self):
-        self.fit_with_spelunker("Normalizing", lambda tools, spk, visit: tools.normalized_flux(visit, spk))
 
     def plot_binned(self):
         answers = ask_numbers(self, "Binned flux", {"Frames per bin": (96, 2, 100000)})
@@ -691,10 +642,6 @@ class Window(QMainWindow):
     def plot_periodogram(self):
         self.with_spelunker("Calculating the periodogram", lambda tools, spk, visit: tools.periodogram(visit, spk),
                             lambda figure: self.show_figure("Periodogram", figure))
-
-    def plot_sky(self):
-        self.with_spelunker("Downloading the sky map", lambda tools, spk, visit: tools.sky_map(spk),
-                            lambda figure: self.show_figure("Sky map", figure))
 
     def plot_identification(self):
         """Plot the big pictures that Webb used to find the guide stars, of all visits of the program."""
@@ -744,29 +691,6 @@ class Window(QMainWindow):
     def save_text(self):
         self.with_spelunker("Saving", lambda tools, spk, visit: tools.save_text(spk),
                             lambda _: self.statusBar().showMessage(f"Saved in {downloads.OUTPUTS.resolve()}", 10000))
-
-    def export_animation(self, with_flux):
-        """Make a GIF that starts at the current frame."""
-        if self.visit is None:
-            return
-        visit, first = self.visit.part_of(self.frame)
-        frame = self.frame - first
-        answers = ask_numbers(self, "Animation", {
-            "Number of frames (100 take about 20 seconds)": (100, 2, 5000),
-            "Milliseconds per frame": (100, 10, 5000),
-        })
-        if not answers:
-            return
-        path, _ = QFileDialog.getSaveFileName(self, "Save animation", f"{visit.name}.gif", "GIF (*.gif)")
-        if not path:
-            return
-
-        def work(tools, spk, visit):
-            make = tools.star_and_flux_animation if with_flux else tools.star_animation
-            make(visit, spk, frame, *answers, path)
-
-        self.with_spelunker("Making the animation", work,
-                            lambda _: self.statusBar().showMessage(f"Saved {path}", 10000))
 
     # ---------- Extra windows and questions ----------
 
