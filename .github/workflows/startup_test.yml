@@ -1,0 +1,29 @@
+name: Startup Test
+
+on: push
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Installing Spelunker Gold
+        run: pip install -e
+
+      - name: Running Spelunker Gold
+        run: |
+            spelunker-gold &
+            sleep 30
+            kill $!
