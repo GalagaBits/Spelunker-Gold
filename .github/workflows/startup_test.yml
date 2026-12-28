@@ -20,7 +20,7 @@ jobs:
           python-version: "3.11"
 
       - name: Installing Spelunker Gold
-        run: pip install -e
+        run: pip install -e .
 
       - name: Running Spelunker Gold
         run: |
