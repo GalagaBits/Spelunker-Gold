@@ -33,6 +33,13 @@ pip install -e .
 
 The app itself is only 5 MB, but the packages it needs take about 3.3 GB. So the last line can take a few minutes. You only have to install once.
 
+On Linux, the window also needs some system libraries. On Ubuntu, install them with:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y libqt6webenginewidgets6 libgl1
+```
+
 ## Start
 
 Every time you open a new terminal, activate the environment first:
